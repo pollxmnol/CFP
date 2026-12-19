@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CFP</title>
+<link rel="icon" type="image/svg+xml" href="/Icons/cfp.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <img class="logo" src="/Icons/cfp.svg" alt="" width="34" height="34">
+    <div>
+      <h1 data-i18n="appTitle">CFP</h1>
+      <p class="sub" data-i18n="appSub">محرك تحليل شطرنج للكمبيوتر</p>
+    </div>
+  </div>
+  <div class="head-right">
+    <div id="enginePill" class="pill"><span class="dot load"></span><span id="engineName">...</span></div>
+    <select id="langSel" class="mini-select">
+      <option value="ar">العربية</option>
+      <option value="en">English</option>
+      <option value="zh">中文</option>
+    </select>
+  </div>
+</header>
+
+<main>
+  <section class="left">
+    <div class="board-row">
+      <div class="evalbar" id="evalbar"><div class="evalfill" id="evalfill"></div></div>
+      <div class="board-wrap" id="boardWrap">
+        <div class="board" id="board"></div>
+        <svg class="arrows" id="arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+        <img class="badge" id="badge" alt="" hidden draggable="false">
+        <div class="promo" id="promo" hidden></div>
+      </div>
+      <div class="side-info">
+        <div class="kv"><span data-i18n="turn">الدور</span><b id="turnTxt">—</b></div>
+        <div class="kv"><span data-i18n="depth">العمق</span><b id="depthTxt">—</b></div>
+        <div class="kv"><span data-i18n="eval">التقييم</span><b id="evalTxt">—</b></div>
+        <div class="kv"><span data-i18n="nps">عقدة/ث</span><b id="npsTxt">—</b></div>
+        <div class="kv"><span data-i18n="wdl">فوز/تعادل/خسارة</span><b id="wdlTxt">—</b></div>
+      </div>
+    </div>
+
+    <div class="review-strip" id="reviewStrip" hidden></div>
+
+    <div class="board-controls">
+      <button id="btnNew" class="btn" data-i18n="newGame">لعبة جديدة</button>
+      <button id="btnFlip" class="btn" data-i18n="flip">قلب</button>
+      <button id="btnUndo" class="btn" data-i18n="undo">تراجع</button>
+      <button id="btnPrev" class="btn ghost">◀</button>
+      <button id="btnNext" class="btn ghost">▶</button>
+      <button id="btnCopyFen" class="btn ghost" data-i18n="copyFen">نسخ FEN</button>
+      <button id="btnLoadFen" class="btn ghost" data-i18n="pasteFen">لصق FEN</button>
+      <label class="btn ghost filebtn">
+        <span data-i18n="loadPgn">تحميل PGN</span>
+        <input type="file" id="pgnFile" accept=".pgn,.txt" hidden>
+      </label>
+      <button id="btnSavePgn" class="btn ghost" data-i18n="savePgn">حفظ PGN</button>
+      <button id="btnEditor" class="btn ghost" data-i18n="edOpen">✎ محرر الرقعة</button>
+    </div>
+
+    <div class="moves-box">
+      <div class="moves-head">
+        <span data-i18n="movesList">النقلات</span>
+        <span class="review-btns">
+          <button id="btnReviewQuick" class="linkbtn" data-i18n="reviewQuick">⚡ مراجعة سريعة</button>
+          <button id="btnReviewDeep" class="linkbtn" data-i18n="reviewDeep">🧠 مراجعة عميقة</button>
+        </span>
+      </div>
+      <div class="moves" id="moves"></div>
+      <div class="progress-row" id="allProgress" hidden>
+        <div class="progress"><div class="bar" id="allBar"></div></div>
+        <span id="allTxt" class="progress-txt"></span>
+        <button id="btnReviewCancel" class="linkbtn" data-i18n="cancel">إلغاء</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <nav class="tabs">
+      <button class="tab active" data-tab="analysis"><span class="ti">📊</span><span class="tl" data-i18n="tabAnalysis">تحليل</span></button>
+      <button class="tab" data-tab="editor"><span class="ti">✎</span><span class="tl" data-i18n="tabEditor">محرر</span></button>
+      <button class="tab" data-tab="openings"><span class="ti">📖</span><span class="tl" data-i18n="tabOpenings">افتتاحيات</span></button>
+      <button class="tab" data-tab="traps"><span class="ti">🪤</span><span class="tl" data-i18n="tabTraps">أفخاخ</span></button>
+      <button class="tab" data-tab="explorer"><span class="ti">🧭</span><span class="tl" data-i18n="tabExplorer">المستكشف</span></button>
+      <button class="tab" data-tab="play"><span class="ti">🤖</span><span class="tl" data-i18n="tabPlay">لعب</span></button>
+      <button class="tab" data-tab="chesscom"><span class="ti">♟</span><span class="tl" data-i18n="tabChesscom">Chess.com</span></button>
+      <button class="tab" data-tab="live"><span class="ti">🔴</span><span class="tl" data-i18n="tabLive">المباشر</span></button>
+      <button class="tab" data-tab="fullreview"><span class="ti">📋</span><span class="tl" data-i18n="tabFullReview">المراجعة</span></button>
+      <button class="tab" data-tab="archive"><span class="ti">🗂</span><span class="tl" data-i18n="tabArchive">الأرشيف</span></button>
+      <button class="tab" data-tab="settings"><span class="ti">⚙</span><span class="tl" data-i18n="tabSettings">إعدادات</span></button>
+    </nav>
+
+    <div class="tabpanes">
+      <div class="pane active" id="pane-analysis">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabAnalysis">تحليل</span>
+          <span class="resline" id="resLine"></span>
+        </div>
+        <div class="modebar" id="modeBar">
+          <button data-mode="auto" data-i18n="modeAutoS">تلقائي</button>
+          <button data-mode="quick" data-i18n="modeQuickS">⚡ سريع</button>
+          <button data-mode="balanced" data-i18n="modeBalancedS">⚖ متوازن</button>
+          <button data-mode="deep" data-i18n="modeDeepS">🧠 عميق</button>
+        </div>
+
+        <div class="reviewcard" id="reviewCard" hidden>
+          <div class="rc-head"><b data-i18n="reviewTitle">تقرير المباراة</b><span id="rcMode" class="rc-mode"></span></div>
+          <div class="rc-acc">
+            <div class="rc-side"><span data-i18n="white">الأبيض</span><b id="accW">—</b></div>
+            <div class="rc-mid" data-i18n="accuracy">الدقة</div>
+            <div class="rc-side"><span data-i18n="black">الأسود</span><b id="accB">—</b></div>
+          </div>
+          <svg class="rc-graph" id="rcGraph" viewBox="0 0 300 70" preserveAspectRatio="none"></svg>
+          <div class="rc-table" id="rcTable"></div>
+          <div class="rc-note" data-i18n="accNote">الدقة تقريبية وليست رقمًا رسميًا.</div>
+        </div>
+
+        <div class="lines" id="lines"></div>
+        <div class="hint" id="analysisHint" data-i18n="analysisHint">حرّك قطعة على الرقعة ليبدأ التحليل.</div>
+      </div>
+
+      <div class="pane" id="pane-editor">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="edTitle">محرر الرقعة</span>
+          <span class="ph-sub" data-i18n="edSub">ضع القطع على الرقعة ثم طبّق الموضع</span>
+        </div>
+        <div class="ed-palette" id="edPalette"></div>
+        <div class="ed-row">
+          <label data-i18n="edTurn">من يبدأ؟</label>
+          <div class="seg" id="edTurn">
+            <button data-turn="w" class="active" data-i18n="white">الأبيض</button>
+            <button data-turn="b" data-i18n="black">الأسود</button>
+          </div>
+        </div>
+        <div class="ed-row">
+          <label data-i18n="edCastle">التبييت</label>
+          <div class="ed-castle" id="edCastle">
+            <button data-r="K" title="O-O">♔ O-O</button>
+            <button data-r="Q" title="O-O-O">♔ O-O-O</button>
+            <button data-r="k" title="O-O">♚ O-O</button>
+            <button data-r="q" title="O-O-O">♚ O-O-O</button>
+          </div>
+        </div>
+        <div class="ed-fen" id="edFen" dir="ltr"></div>
+        <div class="ed-actions">
+          <button id="edApply" class="btn primary" data-i18n="edApply">تطبيق الموضع</button>
+          <button id="edClear" class="btn ghost" data-i18n="edClear">مسح الرقعة</button>
+          <button id="edStart" class="btn ghost" data-i18n="edStart">البداية القياسية</button>
+          <button id="edFromGame" class="btn ghost" data-i18n="edFromGame">من الموضع الحالي</button>
+          <button id="edCopy" class="btn ghost" data-i18n="copyFen">نسخ FEN</button>
+        </div>
+        <div class="hint tight" id="edHint" data-i18n="edHint">اختر قطعة من اللوحة واضغط على المربع لوضعها. زر «نقل» يحريك قطعة موجودة، وزر الحذف أو النقر بزر الفأرة الأيمن يمسح المربع.</div>
+      </div>
+
+      <div class="pane" id="pane-openings">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabOpenings">افتتاحيات</span>
+          <span class="ph-count" id="openCount"></span>
+        </div>
+        <div class="searchrow">
+          <span class="sicon">🔍</span>
+          <input id="openSearch" class="input" data-i18n-ph="searchOpenings" placeholder="ابحث عن افتتاحية…">
+        </div>
+        <div class="sidefilter" id="openSideFilter">
+          <button class="sf active" data-side="all" data-i18n="sideAll">الكل</button>
+          <button class="sf" data-side="white" data-i18n="sideWhite">الأبيض</button>
+          <button class="sf" data-side="black" data-i18n="sideBlack">الأسود</button>
+        </div>
+        <div class="list" id="openList"></div>
+      </div>
+
+      <div class="pane" id="pane-traps">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabTraps">أفخاخ</span>
+        </div>
+        <div class="searchrow">
+          <span class="sicon">🔍</span>
+          <input id="trapSearch" class="input" data-i18n-ph="searchTraps" placeholder="ابحث عن فخ…">
+        </div>
+        <div class="sidefilter" id="trapSideFilter">
+          <button class="sf active" data-side="all" data-i18n="sideAll">الكل</button>
+          <button class="sf" data-side="white" data-i18n="sideWhite">الأبيض</button>
+          <button class="sf" data-side="black" data-i18n="sideBlack">الأسود</button>
+        </div>
+        <div class="list" id="trapList"></div>
+      </div>
+
+      <div class="pane" id="pane-explorer">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabExplorer">المستكشف</span>
+        </div>
+        <div class="hint" id="explorerLine"></div>
+        <div class="list" id="explorerList"></div>
+        <div class="hint" id="explorerHint" data-i18n="explorerHint">النسب هنا مبنية على قاعدة الافتتاحيات المرفقة مع البرنامج، وليست إحصائيات لاعبين حقيقيين.</div>
+      </div>
+
+      <div class="pane" id="pane-play">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabPlay">لعب</span>
+        </div>
+        <div class="row">
+          <label data-i18n="yourSide">لونك</label>
+          <select id="playSide" class="input">
+            <option value="w" data-i18n="white">الأبيض</option>
+            <option value="b" data-i18n="black">الأسود</option>
+          </select>
+        </div>
+        <div class="row">
+          <label data-i18n="pickBot">اختر الخصم</label>
+        </div>
+        <div class="bots" id="bots"></div>
+        <div class="row">
+          <button id="btnStartPlay" class="btn primary" data-i18n="startPlay">ابدأ اللعب</button>
+          <button id="btnResign" class="btn ghost" data-i18n="resign">استسلام</button>
+        </div>
+        <div class="hint" id="playHint"></div>
+      </div>
+
+      <div class="pane" id="pane-chesscom">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabChesscom">Chess.com</span>
+        </div>
+        <div class="cc-head">
+          <input id="ccUser" class="input" type="text" spellcheck="false" data-i18n-ph="ccUserPh" placeholder="اسم حساب Chess.com…">
+          <button id="ccSearch" class="btn primary" data-i18n="ccSearch">بحث</button>
+          <button id="ccWide" class="btn ghost cc-wide" title="توسيع">⛶</button>
+        </div>
+        <div class="cc-filters">
+          <select id="ccClass" class="mini-select">
+            <option value="all" data-i18n="ccAll">كل الأنواع</option>
+            <option value="rapid" data-i18n="ccRapid">سريع (Rapid)</option>
+            <option value="blitz" data-i18n="ccBlitz">خاطف (Blitz)</option>
+            <option value="bullet" data-i18n="ccBullet">رصاصة (Bullet)</option>
+            <option value="daily" data-i18n="ccDaily">يومي (Daily)</option>
+          </select>
+          <select id="ccResult" class="mini-select">
+            <option value="all" data-i18n="ccAllResults">كل النتائج</option>
+            <option value="win" data-i18n="ccWin">فوز</option>
+            <option value="loss" data-i18n="ccLoss">خسارة</option>
+            <option value="draw" data-i18n="ccDraw">تعادل</option>
+          </select>
+          <select id="ccKind" class="mini-select">
+            <option value="quick" data-i18n="ccQuick">مراجعة سريعة</option>
+            <option value="deep" data-i18n="ccDeep">مراجعة عميقة</option>
+          </select>
+        </div>
+        <div id="ccPlayer" class="cc-player" hidden></div>
+        <div id="ccStatus" class="hint tight"></div>
+        <div id="ccWatchBar" class="cc-watchbar" hidden>
+          <button id="ccWatchStop" class="btn ghost">■</button>
+          <span id="ccWatchTxt">—</span>
+          <input id="ccWatchSpeed" class="range" type="range" min="40" max="250" value="100" aria-label="speed">
+        </div>
+        <div id="ccGames" class="cc-games"></div>
+        <div class="row" id="ccMoreRow" hidden><button id="ccMore" class="btn ghost" data-i18n="ccMore">المزيد…</button></div>
+      </div>
+
+      <div class="pane" id="pane-live">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabLive">المشاهدة المباشرة</span>
+          <span class="ph-count" id="lvCount"></span>
+        </div>
+        <div class="lv-head">
+          <input id="lvUser" class="input" type="text" spellcheck="false" data-i18n-ph="ccUserPh" placeholder="اسم حساب Chess.com…">
+          <button id="lvToggle" class="btn primary" data-i18n="lvStart">▶ مراقبة</button>
+        </div>
+        <div class="lv-hist" id="lvHist"></div>
+        <div class="lv-opts">
+          <label class="lv-opt"><span data-i18n="lvEvery">تحديث كل</span>
+            <select id="lvEvery" class="mini-select">
+              <option value="10">10s</option>
+              <option value="20" selected>20s</option>
+              <option value="30">30s</option>
+              <option value="60">60s</option>
+            </select>
+          </label>
+          <label class="lv-opt"><span data-i18n="lvAuto">مراجعة تلقائية</span>
+            <span class="switch"><input type="checkbox" id="lvAuto"><span class="slider"></span></span>
+          </label>
+        </div>
+        <div id="lvCard" class="lv-card" hidden></div>
+        <div id="lvNow" class="lv-list"></div>
+        <div id="lvFeed" class="lv-feed"></div>
+        <div class="hint tight" id="lvHint">—</div>
+      </div>
+
+      <div class="pane" id="pane-fullreview">
+        <div class="fr-head">
+          <b id="frTitle" data-i18n="ccFullTitle">المراجعة الكاملة</b>
+          <span id="frMeta" class="fr-meta"></span>
+          <button id="frWide" class="btn ghost cc-wide" title="توسيع">⛶</button>
+        </div>
+        <div class="fr-acc">
+          <div><span data-i18n="white">الأبيض</span><b id="frAccW">—</b></div>
+          <div><span data-i18n="black">الأسود</span><b id="frAccB">—</b></div>
+        </div>
+        <div class="fr-tools">
+          <div class="fr-sum" id="frSum"></div>
+          <button id="frExpandAll" class="linkbtn" data-i18n="frExpandAll">توسيع الكل</button>
+        </div>
+        <div id="frGroups" class="fr-groups"></div>
+        <div id="frHint" class="hint tight" data-i18n="ccNoReview">لا توجد مراجعة بعد — افتح مباراة من تبويب Chess.com واضغط «مراجعة كاملة».</div>
+      </div>
+
+      <div class="pane" id="pane-archive">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabArchive">الأرشيف</span>
+        </div>
+        <div class="cc-filters">
+          <select id="arPlayer" class="input"></select>
+          <button id="arRefresh" class="btn ghost" data-i18n="arRefresh">تحديث</button>
+        </div>
+        <div id="arList" class="cc-games"></div>
+        <div id="arHint" class="hint tight" data-i18n="ccArchiveEmpty">الأرشيف فاضي — كل مباراة تراجعها تُحفظ هنا تلقائيًا.</div>
+      </div>
+
+      <div class="pane" id="pane-settings">
+        <div class="pane-head">
+          <span class="ph-title" data-i18n="tabSettings">إعدادات</span>
+        </div>
+        <div class="row"><label data-i18n="setMode">وضع الأداء</label>
+          <select id="setMode" class="input">
+            <option value="auto" data-i18n="modeAuto">تلقائي (حسب جهازك)</option>
+            <option value="quick" data-i18n="modeQuick">سريع وخفيف</option>
+            <option value="balanced" data-i18n="modeBalanced">متوازن</option>
+            <option value="deep" data-i18n="modeDeep">عميق (أقصى تحليل)</option>
+            <option value="custom" data-i18n="modeCustom">مخصص</option>
+          </select>
+        </div>
+        <div class="hint tight" data-i18n="modeHint">السريع يخفف استهلاك المعالج والذاكرة، والعميق يستخدم أغلب قدرة جهازك لتحليل أدق.</div>
+        <div class="row"><button id="btnTestDevice" class="btn" data-i18n="testDevice">اختبار سرعة جهازي</button></div>
+        <div class="hint tight" id="deviceInfo"></div>
+
+        <div class="row"><label data-i18n="setDepth">عمق التحليل</label><input id="setDepth" class="input" type="number" min="6" max="60" value="22"></div>
+        <div class="row"><label data-i18n="setMpv">عدد الخطوط</label><input id="setMpv" class="input" type="number" min="1" max="6" value="3"></div>
+        <div class="row"><label data-i18n="setThreads">الخيوط</label><input id="setThreads" class="input" type="number" min="1" max="64" value="1"></div>
+        <div class="row"><label data-i18n="setHash">ذاكرة (MB)</label><input id="setHash" class="input" type="number" min="16" max="16384" value="128"></div>
+        <div class="row"><label data-i18n="setSyzygy">مجلد Syzygy</label><input id="setSyzygy" class="input" type="text" placeholder="C:\\syzygy"></div>
+
+        <div class="row"><label data-i18n="setSound">الأصوات</label>
+          <label class="switch"><input type="checkbox" id="setSound" checked><span class="slider"></span></label>
+          <input id="setVolume" class="range" type="range" min="0" max="100" value="70" aria-label="volume">
+        </div>
+        <div class="row"><label data-i18n="setIcons">أيقونات تقييم النقلات على الرقعة</label>
+          <label class="switch"><input type="checkbox" id="setIcons" checked><span class="slider"></span></label>
+        </div>
+
+        <div class="row"><label data-i18n="setBoard">رقعة الشطرنج</label>
+          <select id="setBoard" class="input">
+            <option value="sage">Sage (Classic)</option>
+            <option value="green">Classic Green</option>
+            <option value="walnut">Tournament Walnut</option>
+            <option value="ocean">Ocean Blue</option>
+            <option value="midnight">Midnight</option>
+            <option value="coral">Coral Reef</option>
+            <option value="ice">Ice</option>
+            <option value="forest">Forest</option>
+            <option value="lavender">Lavender</option>
+            <option value="graphite">Graphite</option>
+            <option value="custom" data-i18n="customOption">صورة خاصة</option>
+          </select>
+        </div>
+        <div class="row" id="rowBoardUpload" hidden>
+          <label class="btn ghost filebtn" style="flex:1">
+            <span data-i18n="uploadBoard">ارفع صورة الرقعة</span>
+            <input type="file" id="boardImgUpload" accept="image/*" hidden>
+          </label>
+        </div>
+        <div class="row"><label data-i18n="setPieces">شكل القطع</label>
+          <select id="setPieces" class="input">
+            <option value="classic">Classic</option>
+            <option value="mono">Mono</option>
+            <option value="neon">Neon</option>
+            <option value="custom" data-i18n="customOption">قطع خاصة</option>
+          </select>
+        </div>
+        <div class="row" id="rowPiecesUpload" hidden>
+          <label class="btn ghost filebtn" style="flex:1">
+            <span data-i18n="uploadPieces">ارفع ملفات القطع (wp, wn, wb, wr, wq, wk, bp, bn, bb, br, bq, bk)</span>
+            <input type="file" id="pieceFilesUpload" accept="image/*" multiple hidden>
+          </label>
+        </div>
+        <div class="row"><button id="btnResetCustom" class="btn ghost" data-i18n="resetCustom">إزالة كل التخصيص</button></div>
+
+        <div class="row"><label data-i18n="setEngineList">المحركات داخل مجلد engines</label>
+          <select id="setEngineList" class="input"></select>
+        </div>
+        <div class="row"><label data-i18n="enginePath">محرك آخر (UCI)</label><input id="setEngine" class="input" type="text" placeholder="C:\\engines\\stockfish.exe"></div>
+        <div class="row"><button id="btnLoadEngine" class="btn" data-i18n="loadEngine">تحميل المحرك</button></div>
+        <div class="row"><button id="btnApply" class="btn primary" data-i18n="apply">تطبيق</button></div>
+        <div class="hint" id="setHint"></div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
