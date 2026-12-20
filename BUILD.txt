@@ -1,0 +1,6 @@
+Build (Rust 1.80+):
+  cargo build --release
+  # Windows .exe from Linux:  rustup target add x86_64-pc-windows-gnu
+  #   cargo build --release --target x86_64-pc-windows-gnu   (needs mingw-w64)
+Copy the exe next to the Pieces/Bots/Sounds/Data/engines folders.
+Headless UI screenshots for testing:  cargo run --release --features shot -- --root <folder> --do "new:5,0 shot:a"

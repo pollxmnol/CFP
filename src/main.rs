@@ -1,0 +1,349 @@
+// CFP 2 — native chess app. No browser, no HTTP: Rust + a native window.
+#![cfg_attr(all(windows, not(debug_assertions), not(feature = "shot")), windows_subsystem = "windows")]
+
+slint::include_modules!();
+
+mod app;
+mod archive;
+mod chesscom;
+mod common;
+mod data;
+mod engine;
+mod game;
+mod i18n;
+mod packs;
+mod perf;
+mod platform;
+mod review;
+#[cfg(feature = "shot")]
+mod shot;
+mod tabs;
+
+pub use common::*;
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use slint::{ComponentHandle, Image, ModelRc, VecModel};
+
+use app::*;
+use engine::engine;
+use game::*;
+use i18n::Lang;
+
+pub fn create_app(ui: &MainWindow, root: &str) {
+    let st = load_settings();
+    platform::SOUND_ON.store(st.sound, Ordering::Relaxed);
+    let bots = load_bots(root);
+    let bot_images: Vec<Image> = bots.iter().map(|b| Image::load_from_path(&b.path).unwrap_or_default()).collect();
+    ui.set_bots(bots_model(&bots, &bot_images));
+    ui.set_sel_bot(if bots.is_empty() { -1 } else { (bots.len() / 3) as i32 });
+    ui.set_t_cc(st.cc_user.clone().into());
+    ui.set_t_live(st.cc_user.clone().into());
+    ui.set_t_syz(st.syzygy.clone().into());
+
+    let icon_imgs: Vec<Image> = review::Grade::ORDER
+        .iter()
+        .map(|g| Image::load_from_path(std::path::Path::new(&format!("{}/Icons/{}.svg", root, g.key()))).unwrap_or_default())
+        .collect();
+
+    let found = engine::find_engines();
+    let engine_present = !found.is_empty();
+    let sys = perf::Sys { cpus: engine::num_cpus(), ram_mb: total_ram_mb(), max_hash: max_hash_mb() };
+
+    let mut a = App {
+        ui: ui.as_weak(),
+        root: root.to_string(),
+        game: Game::new(),
+        mode: Mode::Free,
+        flipped: false,
+        selected: None,
+        drag_from: None,
+        promo: None,
+        bots,
+        bot_images,
+        piece_imgs: vec![],
+        icon_imgs,
+        lang: Lang::from_code(&st.lang),
+        st,
+        sys,
+        lines: vec![],
+        lines_fen: String::new(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        gen: 0,
+        thinking: false,
+        toast_timer: slint::Timer::default(),
+        openings: std::collections::HashMap::new(),
+        book: Book::build(),
+        engine_present,
+        engine_name: String::new(),
+        engine_failed: false,
+        tab: 0,
+        pk_pieces: packs::list(root, "Pieces"),
+        pk_sounds: packs::list(root, "Sounds"),
+        pk_boards: packs::list(root, "Boards"),
+        grades: vec![],
+        grades_sig: String::new(),
+        review_busy: false,
+        review_cancel: Arc::new(AtomicBool::new(false)),
+        review_kind: 0,
+        has_report: false,
+        rep_open: HashSet::new(),
+        rep_ids: vec![],
+        open_side: 0,
+        trap_side: 0,
+        open_items: vec![],
+        trap_items: vec![],
+        exp_moves: vec![],
+        arch_players: vec![],
+        arch_player_i: 0,
+        arch_items: vec![],
+        cc: ChessCom {
+            user: String::new(), class_i: 0, result_i: 0, games: vec![], offset: 0, has_more: false, status: String::new(),
+            card: String::new(), watching: false, speed_i: 1, timer: slint::Timer::default(), busy: false,
+        },
+        live: Live { watching: false, auto: true, stop: Arc::new(AtomicBool::new(false)), seen: HashSet::new(), first: true, games: vec![], card: String::new() },
+        cc_current: None,
+        ed: Editor { grid: Game::new().board(), tool: -1, white: true, castle: [true; 4], msg: String::new() },
+        device_text: String::new(),
+        game_id: 0,
+    };
+    a.apply_lang();
+    a.apply_pieces();
+    a.apply_sounds();
+    a.apply_board();
+    a.openings = build_openings();
+    a.load_archive();
+    a.refresh();
+
+    // the engine: the one chosen last time, else the first one found
+    if engine_present {
+        let want = a.st.engine_path.clone();
+        if !want.is_empty() && std::path::Path::new(&want).exists() {
+            std::thread::spawn(move || {
+                let _ = engine().load(&want);
+            });
+        } else {
+            engine().preload();
+        }
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            for _ in 0..40 {
+                let st = engine().status();
+                if st.alive {
+                    let name = st.name.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_app(|a| {
+                            a.engine_name = name;
+                            a.refresh();
+                        });
+                    });
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+    }
+    APP.with(|c| *c.borrow_mut() = Some(a));
+    with_app(|a| a.restart_search());
+
+    macro_rules! cb {
+        ($setter:ident, |$a:ident $(, $p:ident)*| $body:expr) => {
+            ui.$setter(move |$($p),*| {
+                with_app(|$a| $body);
+            });
+        };
+    }
+    cb!(on_board_down, |a, v| a.board_down(v as usize));
+    cb!(on_board_up, |a, v| a.board_up(v as usize));
+    cb!(on_start_game, |a, b, s| a.start_game(b, s));
+    cb!(on_flip, |a| {
+        a.flipped = !a.flipped;
+        a.refresh();
+    });
+    cb!(on_undo, |a| a.undo());
+    cb!(on_resign, |a| a.resign());
+    cb!(on_toggle_analysis, |a| {
+        a.st.analysis = !a.st.analysis;
+        a.lines.clear();
+        a.restart_search();
+        a.refresh();
+        a.save_settings();
+    });
+    cb!(on_goto_ply, |a, i| a.goto(i.max(0) as usize));
+    cb!(on_nav, |a, k| a.nav(k));
+    cb!(on_copy_fen, |a| a.copy_fen());
+    cb!(on_paste, |a| a.paste());
+    cb!(on_load_pgn, |a| a.load_pgn());
+    cb!(on_save_pgn, |a| a.save_pgn());
+    cb!(on_cycle_lang, |a| {
+        a.lang = a.lang.next();
+        a.st.lang = a.lang.code().to_string();
+        a.apply_lang();
+        a.refresh();
+        a.save_settings();
+    });
+    cb!(on_toggle_sound, |a| {
+        let v = !platform::SOUND_ON.load(Ordering::Relaxed);
+        platform::SOUND_ON.store(v, Ordering::Relaxed);
+        a.st.sound = v;
+        a.refresh();
+        a.save_settings();
+    });
+    cb!(on_toggle_arrows, |a| {
+        a.st.arrows = !a.st.arrows;
+        a.refresh();
+        a.save_settings();
+    });
+    cb!(on_toggle_icons, |a| {
+        a.st.icons = !a.st.icons;
+        a.refresh();
+        a.save_settings();
+    });
+    cb!(on_promo_pick, |a, r| a.promo_pick(r));
+    cb!(on_set_tab, |a, t| {
+        if t == 3 {
+            a.load_archive();
+        }
+        a.set_tab(t);
+    });
+    cb!(on_set_mode, |a, i| a.set_mode(i));
+    cb!(on_run_review, |a, k| {
+        a.st.cc_kind = k;
+        a.start_review(k as u8);
+    });
+    cb!(on_stop_review, |a| a.review_cancel.store(true, Ordering::Relaxed));
+    cb!(on_graph_click, |a, f| a.graph_click(f));
+    cb!(on_rep_click, |a, i| a.rep_click(i));
+    cb!(on_arch_click, |a, i| a.arch_open(i.max(0) as usize));
+    cb!(on_arch_open, |a, i| a.arch_open(i.max(0) as usize));
+    cb!(on_arch_delete, |a, i| a.arch_delete(i.max(0) as usize));
+    cb!(on_arch_player_next, |a| a.arch_player_next());
+    cb!(on_cc_search, |a| a.cc_search(false));
+    cb!(on_cc_more_clicked, |a| a.cc_search(true));
+    cb!(on_cc_class_next, |a| {
+        a.cc.class_i = (a.cc.class_i + 1) % 5;
+        if !a.cc.user.is_empty() {
+            a.cc_search(false);
+        } else {
+            a.refresh();
+        }
+    });
+    cb!(on_cc_result_next, |a| {
+        a.cc.result_i = (a.cc.result_i + 1) % 4;
+        if !a.cc.user.is_empty() {
+            a.cc_search(false);
+        } else {
+            a.refresh();
+        }
+    });
+    cb!(on_cc_watch, |a, i| a.cc_watch(i.max(0) as usize));
+    cb!(on_cc_review, |a, i| a.cc_review(i.max(0) as usize));
+    cb!(on_cc_stop_watch, |a| {
+        a.cc_stop_watch();
+        a.refresh();
+    });
+    cb!(on_cc_speed_next, |a| a.cc_speed_next());
+    cb!(on_live_toggle, |a| a.live_toggle());
+    cb!(on_live_auto_toggle, |a| {
+        a.live.auto = !a.live.auto;
+        a.refresh();
+    });
+    cb!(on_live_watch, |a, i| a.live_open(i, false));
+    cb!(on_live_review, |a, i| a.live_open(i, true));
+    cb!(on_open_search, |a, _t| a.refresh());
+    cb!(on_open_side_next, |a| {
+        a.open_side = (a.open_side + 1) % 3;
+        a.refresh();
+    });
+    cb!(on_open_click, |a, i| a.open_click(i.max(0) as usize));
+    cb!(on_exp_click, |a, i| a.exp_click(i.max(0) as usize));
+    cb!(on_trap_search, |a, _t| a.refresh());
+    cb!(on_trap_side_next, |a| {
+        a.trap_side = (a.trap_side + 1) % 3;
+        a.refresh();
+    });
+    cb!(on_trap_click, |a, i| a.trap_click(i.max(0) as usize));
+    cb!(on_ed_pick, |a, t| {
+        a.ed.tool = t;
+        a.refresh();
+    });
+    cb!(on_ed_turn, |a, w| {
+        a.ed.white = w;
+        a.refresh();
+    });
+    cb!(on_ed_castle, |a, i| {
+        let i = i.clamp(0, 3) as usize;
+        a.ed.castle[i] = !a.ed.castle[i];
+        a.refresh();
+    });
+    cb!(on_ed_apply, |a| a.ed_apply());
+    cb!(on_ed_clear, |a| {
+        a.ed.grid = [-1; 64];
+        a.refresh();
+    });
+    cb!(on_ed_start, |a| {
+        a.ed.grid = Game::new().board();
+        a.ed.white = true;
+        a.ed.castle = [true; 4];
+        a.refresh();
+    });
+    cb!(on_ed_from_board, |a| {
+        a.ed_from_board();
+        a.refresh();
+    });
+    cb!(on_step_depth, |a, d| a.step_depth(d));
+    cb!(on_step_lines, |a, d| a.step_lines(d));
+    cb!(on_step_threads, |a, d| a.step_threads(d));
+    cb!(on_step_hash, |a, d| a.step_hash(d));
+    cb!(on_pack_step, |a, k, d| a.pack_step(k, d));
+    cb!(on_engine_pick, |a, i| a.engine_pick(i.max(0) as usize));
+    cb!(on_syzygy_set, |a, t| {
+        a.st.syzygy = t.trim().to_string();
+        a.save_settings();
+    });
+    cb!(on_test_device, |a| a.test_device());
+    cb!(on_key_nav, |a, k| a.nav(k));
+    cb!(on_key_flip, |a| {
+        a.flipped = !a.flipped;
+        a.refresh();
+    });
+    cb!(on_key_undo, |a| a.undo());
+    let _ = ModelRc::new(VecModel::from(Vec::<i32>::new()));
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut flag_root = String::new();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--root" && i + 1 < args.len() {
+            flag_root = args[i + 1].clone();
+            i += 1;
+        }
+        i += 1;
+    }
+    let root = find_root(&flag_root);
+    if root.is_empty() {
+        show_error("CFP", "The 'Pieces' folder was not found next to CFP.exe.\n\nKeep CFP.exe together with its folders (Pieces, Sounds, Boards, Bots, Icons, Data, engines).");
+        return;
+    }
+    let _ = APP_ROOT.set(root.clone());
+    set_log_path(format!("{}/cfp.log", user_dir()));
+    logf(&format!("CFP 2 starting, root={}", root));
+
+    #[cfg(feature = "shot")]
+    {
+        shot::run(&root, &args);
+    }
+
+    #[cfg(not(feature = "shot"))]
+    {
+        let ui = MainWindow::new().expect("window");
+        create_app(&ui, &root);
+        let _ = ui.run();
+        engine().shutdown();
+    }
+}
