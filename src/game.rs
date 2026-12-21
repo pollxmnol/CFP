@@ -122,6 +122,10 @@ impl Game {
         }
     }
 
+    pub fn king_sq(&self, c: Color) -> Option<u8> {
+        self.current().board().king_of(c).map(|s| u32::from(s) as u8)
+    }
+
     pub fn at_head(&self) -> bool {
         self.view == self.moves.len()
     }

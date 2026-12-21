@@ -14,7 +14,8 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use crate::engine::{self, engine, Info, SearchOpts};
 use crate::game::*;
 use crate::i18n::{self, s, t, Lang};
-use crate::review::{self, Ev, Graded, Grade, LineEv};
+use crate::review::{self, Ctx, Ev, Graded, Grade, LineEv, Term};
+use crate::tabs::MoveSnap;
 use crate::{packs, perf, platform, user_dir, logf, Cell, Line, MainWindow, MoveRow, Row, Arrow, Tr, BotItem};
 
 // ------------------------------------------------------------------ bots
@@ -289,6 +290,13 @@ pub struct App {
     pub ed: Editor,
     pub device_text: String,
     pub game_id: u64,
+    pub live_grades: HashMap<String, Graded>,
+    pub keys: Vec<String>,
+    pub keys_sig: String,
+    pub last_bar: (f32, String),
+    pub rep_filter: Option<usize>,
+    pub end_phase: u8,
+    pub fx_timer: slint::Timer,
 }
 
 thread_local! {
@@ -316,18 +324,98 @@ fn fmt_cp(cp: i32) -> String {
     format!("{:+.2}", cp as f32 / 100.0)
 }
 
-/// (text, white's share of the bar 0..1, tone) from the side-to-move score.
-pub fn score_of(info: &Info, turn: Color) -> (String, f32, i32) {
-    let sign = if turn == Color::White { 1 } else { -1 };
-    if let Some(m) = info.mate {
+/// (text, white's share of the bar 0..1, tone) from a side-to-move score.
+pub fn fmt_bar(cp: Option<i32>, mate: Option<i32>, white_to_move: bool) -> (String, f32, i32) {
+    let sign = if white_to_move { 1 } else { -1 };
+    if let Some(m) = mate {
         let m = m * sign;
         let txt = if m > 0 { format!("M{}", m) } else { format!("-M{}", -m) };
         return (txt, if m > 0 { 1.0 } else { 0.0 }, if m > 0 { 1 } else { -1 });
     }
-    let cp = info.cp.unwrap_or(0) * sign;
+    let cp = cp.unwrap_or(0) * sign;
     let frac = 1.0 / (1.0 + (-(cp as f32) / 400.0).exp());
     let tone = if cp > 40 { 1 } else if cp < -40 { -1 } else { 0 };
     (fmt_cp(cp), frac, tone)
+}
+
+pub fn score_of(info: &Info, turn: Color) -> (String, f32, i32) {
+    fmt_bar(info.cp, info.mate, turn == Color::White)
+}
+
+/// Bar value (fraction, label) for a position from the evaluation cache.
+pub fn bar_from_cache(fen: &str) -> Option<(f32, String)> {
+    let ev = get_ev(fen)?;
+    match ev.terminal {
+        Some(Term::Draw) => return Some((0.5, "½".into())),
+        Some(Term::Mate) => {
+            return Some(if ev.white_to_move { (0.0, "0-1".into()) } else { (1.0, "1-0".into()) });
+        }
+        None => {}
+    }
+    let l = ev.lines.first()?;
+    let (txt, f, _) = fmt_bar(l.cp, l.mate, ev.white_to_move);
+    let label = if l.mate.is_some() { txt } else { format!("{:+.1}", l.cp.unwrap_or(0) as f32 * if ev.white_to_move { 1.0 } else { -1.0 } / 100.0) };
+    Some((f, label))
+}
+
+pub fn satisfied(fen: &str, depth: i32, movetime: i32) -> bool {
+    match get_ev(fen) {
+        Some(e) => e.terminal.is_some() || e.depth >= depth || e.cap_ms >= movetime as i64,
+        None => false,
+    }
+}
+
+// --------------------------------------------------------- live grading
+pub struct LiveTask {
+    pub key: String,
+    pub snap: MoveSnap,
+    pub prev_loss: Option<f64>,
+    pub prev: Option<(bool, u8)>,
+    pub term_after: u8,
+}
+
+/// Evaluates both positions of a move (if not cached) and classifies it.
+pub fn run_live_grade(t: &LiveTask, opts: &SearchOpts) -> Option<Graded> {
+    let (b, a) = (&t.snap.before_fen, &t.snap.after_fen);
+    if t.term_after != 0 {
+        put_ev(a, Ev { white_to_move: a.split(' ').nth(1) == Some("w"), depth: 99, lines: vec![], terminal: Some(if t.term_after == 1 { Term::Mate } else { Term::Draw }), cap_ms: 0 });
+    }
+    let fens: Vec<&String> = if t.term_after != 0 { vec![b] } else { vec![b, a] };
+    for f in fens {
+        if satisfied(f, opts.depth, opts.movetime) {
+            continue;
+        }
+        let mut lines: Vec<Info> = vec![];
+        let r = engine().search(f, opts, Arc::new(AtomicBool::new(false)), |info| {
+            let i = (info.multipv.max(1) - 1) as usize;
+            if lines.len() <= i {
+                lines.resize(i + 1, Info::default());
+            }
+            lines[i] = info.clone();
+        });
+        if r.is_err() {
+            return None;
+        }
+        if let Some(mut ev) = ev_from_infos(f, &lines) {
+            if ev.depth < opts.depth {
+                ev.cap_ms = opts.movetime as i64;
+            }
+            put_ev(f, ev);
+        }
+    }
+    let ev_b = get_ev(b);
+    let ev_a = get_ev(a);
+    review::classify(&Ctx {
+        white: t.snap.white,
+        uci: &t.snap.uci,
+        before_fen: b,
+        is_book: t.snap.is_book,
+        legal_before: t.snap.legal_before,
+        ev_b: ev_b.as_ref(),
+        ev_a: ev_a.as_ref(),
+        prev_loss: t.prev_loss,
+        is_recapture: t.prev.map(|p| p.0 && t.snap.capture && p.1 == t.snap.to).unwrap_or(false),
+    })
 }
 
 /// Row builder: assigns y / height to every row.
@@ -420,11 +508,62 @@ impl App {
         self.game.moves.iter().map(|m| m.uci.as_str()).collect::<Vec<_>>().join(" ") + "|" + &self.game.root_fen
     }
 
+    pub fn ensure_keys(&mut self) {
+        let sig = self.sig();
+        if self.keys_sig != sig {
+            self.keys = (0..self.game.moves.len()).map(|i| format!("{}|{}", ev_key(&self.game.fen_at(i)), self.game.moves[i].uci)).collect();
+            self.keys_sig = sig;
+        }
+    }
+
     pub fn grade_at(&self, i: usize) -> Option<&Graded> {
         if self.grades_sig == self.sig() {
-            self.grades.get(i).and_then(|g| g.as_ref())
-        } else {
-            None
+            if let Some(g) = self.grades.get(i).and_then(|g| g.as_ref()) {
+                return Some(g);
+            }
+        }
+        self.keys.get(i).and_then(|k| self.live_grades.get(k))
+    }
+
+    /// The displayed move still needs a grade: describe the work for the engine thread.
+    pub fn live_task(&self) -> Option<LiveTask> {
+        if !self.st.icons || !self.engine_present || self.engine_failed || self.review_busy {
+            return None;
+        }
+        let v = self.game.view;
+        if v == 0 || v > self.game.moves.len() {
+            return None;
+        }
+        let i = v - 1;
+        if self.grade_at(i).is_some() {
+            return None;
+        }
+        let m = &self.game.moves[i];
+        let sans: Vec<String> = self.game.moves.iter().take(i + 1).map(|x| x.san.clone()).collect();
+        let before = self.game.fen_at(i);
+        let snap = MoveSnap {
+            white: before.split(' ').nth(1) == Some("w"),
+            uci: m.uci.clone(),
+            after_fen: self.game.fen_at(i + 1),
+            legal_before: self.game.legal_count_at(i),
+            is_book: self.book.node_for(&sans).is_some(),
+            capture: m.capture,
+            to: m.to,
+            before_fen: before,
+        };
+        Some(LiveTask {
+            key: format!("{}|{}", ev_key(&snap.before_fen), snap.uci),
+            snap,
+            prev_loss: if i > 0 { Some(self.grade_at(i - 1).map(|g| g.loss).unwrap_or(0.0)) } else { None },
+            prev: if i > 0 { Some((self.game.moves[i - 1].capture, self.game.moves[i - 1].to)) } else { None },
+            term_after: self.game.terminal_at(i + 1),
+        })
+    }
+
+    pub fn apply_live_grade(&mut self, key: String, g: Graded) {
+        self.live_grades.insert(key, g);
+        if !self.review_busy {
+            self.refresh();
         }
     }
 
@@ -444,6 +583,7 @@ impl App {
 
     // ------------------------------------------------------ rendering
     pub fn refresh(&mut self) {
+        self.ensure_keys();
         let ui = match self.ui() {
             Some(u) => u,
             None => return,
@@ -566,6 +706,36 @@ impl App {
         }
         ui.set_bottom_active(live && turn == bot_c);
 
+        // king effects at the end of a game
+        let mut fx = (-1i32, 0i32, String::new(), 5i32, -1i32, 1i32, String::new(), 11i32);
+        if self.tab != 9 && self.game.at_head() {
+            if let Some(end) = self.game.end() {
+                let sq_cell = |c: Color| self.game.king_sq(c).map(|s| self.sq2v(s) as i32).unwrap_or(-1);
+                let pc = |c: Color| if c == Color::White { 5 } else { 11 };
+                match end {
+                    End::Checkmate(w) | End::Resign(w) => {
+                        let l = !w;
+                        let lose_kind = if matches!(end, End::Checkmate(_)) { 1 } else { 2 };
+                        let lose_txt = if lose_kind == 1 { self.x("fx-mate") } else { self.x("fx-resign") };
+                        fx = (sq_cell(w), 0, self.x("fx-winner").to_string(), pc(w), sq_cell(l), lose_kind, lose_txt.to_string(), pc(l));
+                    }
+                    _ => {
+                        let d = self.x("fx-draw").to_string();
+                        fx = (sq_cell(Color::White), 3, d.clone(), 5, sq_cell(Color::Black), 3, d, 11);
+                    }
+                }
+            }
+        }
+        ui.set_fx_phase(if fx.0 >= 0 { self.end_phase as i32 } else { 0 });
+        ui.set_fx1_cell(fx.0);
+        ui.set_fx1_kind(fx.1);
+        ui.set_fx1_text(fx.2.into());
+        ui.set_fx1_piece(fx.3);
+        ui.set_fx2_cell(fx.4);
+        ui.set_fx2_kind(fx.5);
+        ui.set_fx2_text(fx.6.into());
+        ui.set_fx2_piece(fx.7);
+
         let (banner, tone) = self.banner();
         ui.set_banner_text(banner.into());
         ui.set_banner_tone(tone);
@@ -607,11 +777,13 @@ impl App {
         let prof = self.profile();
         let mut ui_lines = vec![];
         let mut arrows: Vec<Arrow> = vec![];
-        let (mut frac, mut etext) = (0.5f32, String::from("0.0"));
+        let (mut frac, mut etext) = (self.last_bar.0, self.last_bar.1.clone());
+        let mut have_bar = false;
         let mut info_txt = String::new();
         if let Some(End::Checkmate(w)) = self.game.end() {
             frac = if w == Color::White { 1.0 } else { 0.0 };
             etext = if w == Color::White { "1-0".into() } else { "0-1".into() };
+            have_bar = true;
         } else if self.lines_fen == cur_fen && !self.lines.is_empty() {
             let turn = self.game.turn();
             for (i, info) in self.lines.iter().enumerate() {
@@ -620,6 +792,7 @@ impl App {
                 }
                 let (txt, f, tone) = score_of(info, turn);
                 if i == 0 {
+                    have_bar = true;
                     frac = f;
                     etext = if info.mate.is_some() { txt.clone() } else { format!("{:+.1}", info.cp.unwrap_or(0) as f32 * if turn == Color::White { 1.0 } else { -1.0 } / 100.0) };
                     info_txt = format!("depth {}", info.depth);
@@ -644,6 +817,21 @@ impl App {
                 }
             }
         }
+        if !have_bar {
+            if let Some((f, t)) = bar_from_cache(&cur_fen) {
+                frac = f;
+                etext = t;
+                have_bar = true;
+            } else if let Some(End::Stalemate | End::Insufficient | End::FiftyMove | End::Repetition) = self.game.end() {
+                frac = 0.5;
+                etext = "½".into();
+                have_bar = true;
+            }
+        }
+        if have_bar {
+            self.last_bar = (frac, etext.clone());
+        }
+
         ui.set_lines(ModelRc::new(VecModel::from(ui_lines)));
         ui.set_arrows(ModelRc::new(VecModel::from(arrows)));
         ui.set_eval_frac(frac);
@@ -733,7 +921,7 @@ impl App {
         set!(set_threads_s, "threads-s"); set!(set_hash_s, "hash-s"); set!(set_auto_review, "auto-review");
         set!(set_accuracy, "accuracy"); set!(set_all_players, "all-players"); set!(set_search_ph, "search-ph");
         set!(set_user_ph, "user-ph"); set!(set_mode_auto, "mode-auto"); set!(set_mode_quick, "mode-quick");
-        set!(set_mode_balanced, "mode-balanced"); set!(set_mode_deep, "mode-deep"); set!(set_mode_custom, "mode-custom");
+        set!(set_game_rating, "game-rating"); set!(set_mode_balanced, "mode-balanced"); set!(set_mode_deep, "mode-deep"); set!(set_mode_custom, "mode-custom");
     }
 
     pub fn toast(&mut self, msg: &str) {
@@ -843,13 +1031,26 @@ impl App {
             Mode::Bot(_, h) => self.game.at_head() && self.game.turn() != h,
             Mode::Free => false,
         };
+        let task = self.live_task();
+        let syz = self.st.syzygy.clone();
+        let gopts = SearchOpts { depth: 13, movetime: 260, multipv: 2, threads: prof.threads.clamp(1, 4), hash: prof.hash.min(128), syzygy: syz.clone(), elo: 0 };
+        // evaluates the displayed move and sends its grade (icon) to the window
+        let grade_and_send = move |task: Option<LiveTask>, gopts: SearchOpts| {
+            if let Some(t) = task {
+                if let Some(g) = run_live_grade(&t, &gopts) {
+                    let key = t.key.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_app(|a| a.apply_live_grade(key, g));
+                    });
+                }
+            }
+        };
         if bot_turn {
             let bot = match self.mode {
                 Mode::Bot(bi, _) => self.bots[bi].clone(),
                 _ => return,
             };
             self.thinking = true;
-            let syz = self.st.syzygy.clone();
             std::thread::spawn(move || {
                 let opts = SearchOpts {
                     depth: 0,
@@ -864,6 +1065,7 @@ impl App {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
+                let ok = r.is_ok();
                 let _ = slint::invoke_from_event_loop(move || {
                     with_app(|a| match r {
                         Ok(best) => a.bot_reply(gen, best),
@@ -877,10 +1079,19 @@ impl App {
                         }
                     });
                 });
+                // the human's move gets its icon while the bot's reply is already on the board
+                if ok {
+                    grade_and_send(task, gopts);
+                }
             });
-        } else if self.st.analysis {
+        } else if self.st.analysis || task.is_some() {
+            let analysis_on = self.st.analysis;
             let opts = self.search_opts(&prof);
             std::thread::spawn(move || {
+                grade_and_send(task, gopts);
+                if cancel.load(Ordering::Relaxed) || !analysis_on {
+                    return;
+                }
                 let mut lines: Vec<Info> = vec![];
                 let mut last = Instant::now() - Duration::from_secs(1);
                 let send = |lines: Vec<Info>, fen: String| {
@@ -899,19 +1110,21 @@ impl App {
                         send(lines.clone(), fen.clone());
                     }
                 });
+                // even an interrupted search leaves its (partial) result in the cache,
+                // so the evaluation bar and the move grades can use it
+                if let Some(mut ev) = ev_from_infos(&fen, &lines) {
+                    if ev.depth >= 8 {
+                        if ev.depth < opts.depth {
+                            ev.cap_ms = opts.movetime as i64;
+                        }
+                        put_ev(&fen, ev);
+                    }
+                }
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
                 match r {
-                    Ok(_) => {
-                        if let Some(mut ev) = ev_from_infos(&fen, &lines) {
-                            if ev.depth < opts.depth {
-                                ev.cap_ms = opts.movetime as i64;
-                            }
-                            put_ev(&fen, ev);
-                        }
-                        send(lines.clone(), fen.clone());
-                    }
+                    Ok(_) => send(lines.clone(), fen.clone()),
                     Err(e) => logf(&format!("analysis: {}", e.message())),
                 }
             });
@@ -943,6 +1156,20 @@ impl App {
     }
 
     // --------------------------------------------------- moves
+    /// Game over: the kings light up (winner green with a crown, loser red), then turn into badges.
+    pub fn trigger_end_fx(&mut self) {
+        if self.game.end().is_none() {
+            return;
+        }
+        self.end_phase = 1;
+        self.fx_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2400), || {
+            with_app(|a| {
+                a.end_phase = 2;
+                a.refresh();
+            });
+        });
+    }
+
     pub fn after_move(&mut self, rec: &MoveRec) {
         self.selected = None;
         self.drag_from = None;
@@ -961,6 +1188,7 @@ impl App {
             "move"
         };
         platform::play(snd);
+        self.trigger_end_fx();
         self.restart_search();
         self.refresh();
     }
@@ -1069,6 +1297,10 @@ impl App {
         self.has_report = false;
         self.grades.clear();
         self.cc_current = None;
+        self.last_bar = (0.5, "0.0".to_string());
+        self.end_phase = 2;
+        self.fx_timer.stop();
+        self.rep_filter = None;
     }
 
     pub fn start_game(&mut self, bot: i32, side: i32) {
@@ -1115,6 +1347,7 @@ impl App {
         self.game.resign(loser);
         self.selected = None;
         platform::play("game-end");
+        self.trigger_end_fx();
         self.restart_search();
         self.refresh();
     }

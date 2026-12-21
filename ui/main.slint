@@ -14,6 +14,7 @@ export struct Row {
     tone: int, bar: float, btn1: string, btn2: string, col: color, icon: image, has-icon: bool,
 }
 export struct Arrow { cmd: string, col: color }
+export struct GRow { id: int, label: string, icon: image, col: color, w: int, b: int, sel: bool, wf: float, bf: float }
 
 export global Tr {
     in property <bool> rtl: false;
@@ -88,6 +89,7 @@ export global Tr {
     in property <string> mode-balanced: "Balanced";
     in property <string> mode-deep: "Deep";
     in property <string> mode-custom: "Custom";
+    in property <string> game-rating: "Game rating";
 }
 
 component Btn inherits Rectangle {
@@ -183,6 +185,217 @@ component TabBtn inherits Rectangle {
         overflow: elide;
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component RailBtn inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> active: false;
+    callback clicked;
+    height: 52px;
+    border-radius: 10px;
+    background: active ? #223049 : ta.has-hover ? #1a2029 : transparent;
+    if root.active: Rectangle { x: 0; y: 10px; width: 3px; height: parent.height - 20px; border-radius: 2px; background: #5aa9ff; }
+    Image {
+        source: root.icon;
+        colorize: root.active ? #8fc4ff : ta.has-hover ? #c9d4e4 : #7f8da3;
+        width: 22px;
+        height: 22px;
+        x: (parent.width - self.width) / 2;
+        y: 7px;
+    }
+    Text {
+        text: root.text;
+        y: 32px;
+        width: parent.width;
+        height: 16px;
+        font-size: 10px;
+        font-weight: root.active ? 700 : 500;
+        color: root.active ? #cfe4ff : #8795a9;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component BoxRow inherits Rectangle {
+    in property <string> label;
+    in property <string> w;
+    in property <string> b;
+    in property <color> wcol: transparent;
+    in property <color> bcol: transparent;
+    height: 46px;
+    Text {
+        x: Tr.rtl ? parent.width * 0.62 : 0px;
+        width: parent.width * 0.38;
+        height: parent.height;
+        text: root.label;
+        horizontal-alignment: Tr.rtl ? right : left;
+        vertical-alignment: center;
+        font-size: 13px;
+        font-weight: 600;
+        color: #c9d2e0;
+        overflow: elide;
+    }
+    Rectangle {
+        width: parent.width * 0.28;
+        height: 38px;
+        y: 4px;
+        x: parent.width * 0.50 - self.width / 2;
+        border-radius: 9px;
+        background: #f3f3f1;
+        border-width: 2px;
+        border-color: root.wcol;
+        Text { text: root.w; color: #262626; font-size: 19px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    Rectangle {
+        width: parent.width * 0.28;
+        height: 38px;
+        y: 4px;
+        x: (Tr.rtl ? parent.width * 0.17 : parent.width * 0.83) - self.width / 2;
+        border-radius: 9px;
+        background: #4a4745;
+        border-width: 2px;
+        border-color: root.bcol;
+        Text { text: root.b; color: #ffffff; font-size: 19px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+component SumRow inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <color> tone;
+    in property <int> w;
+    in property <int> b;
+    in property <bool> sel: false;
+    in property <float> wf: 0;
+    in property <float> bf: 0;
+    callback clicked;
+    height: 31px;
+    border-radius: 8px;
+    background: root.sel ? #ffffff14 : ta.has-hover ? #ffffff0a : transparent;
+    border-width: root.sel ? 1px : 0px;
+    border-color: root.tone;
+    Text {
+        x: Tr.rtl ? parent.width * 0.62 : 8px;
+        width: parent.width * 0.36;
+        height: parent.height;
+        text: root.label;
+        horizontal-alignment: Tr.rtl ? right : left;
+        vertical-alignment: center;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.sel ? #ffffff : #dfe6f1;
+        overflow: elide;
+    }
+    Text {
+        x: parent.width * 0.50 - 25px;
+        width: 50px;
+        height: parent.height;
+        text: root.w;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 19px;
+        font-weight: 800;
+        color: root.tone;
+        opacity: root.w > 0 ? 1.0 : 0.3;
+    }
+    Rectangle { x: parent.width * 0.50 - 14px; y: parent.height - 5px; width: 28px * root.wf; height: 2px; border-radius: 1px; background: root.tone; }
+    Image {
+        source: root.icon;
+        width: 24px;
+        height: 24px;
+        x: (Tr.rtl ? parent.width * 0.335 : parent.width * 0.665) - 12px;
+        y: (parent.height - 24px) / 2;
+        image-fit: contain;
+    }
+    Text {
+        x: (Tr.rtl ? parent.width * 0.17 : parent.width * 0.83) - 25px;
+        width: 50px;
+        height: parent.height;
+        text: root.b;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 19px;
+        font-weight: 800;
+        color: root.tone;
+        opacity: root.b > 0 ? 1.0 : 0.3;
+    }
+    Rectangle { x: (Tr.rtl ? parent.width * 0.17 : parent.width * 0.83) - 14px; y: parent.height - 5px; width: 28px * root.bf; height: 2px; border-radius: 1px; background: root.tone; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// win / loss effect on a king: coloured square + speech bubble, then a round badge
+component KingFx inherits Rectangle {
+    in property <length> cell;
+    in property <int> idx;
+    in property <int> phase;   // 1 = big, 2 = badge
+    in property <int> kind;    // 0 winner, 1 checkmated, 2 resigned, 3 draw
+    in property <string> label;
+    in property <image> icon;
+    in property <image> piece;
+    property <color> tone: root.kind == 0 ? #5aa832 : root.kind == 3 ? #7b8493 : #d93b3b;
+    width: root.cell;
+    height: root.cell;
+    Rectangle {
+        background: root.tone;
+        opacity: root.phase == 1 ? 0.82 : 0.0;
+        animate opacity { duration: 380ms; easing: ease-out; }
+    }
+    Image { source: root.piece; width: root.cell; height: root.cell; image-fit: contain; }
+    Image {
+        source: root.icon;
+        colorize: #ffffff;
+        width: root.cell * 0.52;
+        height: root.cell * 0.52;
+        x: (root.cell - self.width) / 2;
+        y: root.cell * -0.02;
+        image-fit: contain;
+        opacity: (root.phase == 1 && root.kind == 0) ? 1.0 : 0.0;
+        animate opacity { duration: 380ms; easing: ease-out; }
+    }
+    Rectangle {
+        width: max(root.cell * 1.3, bt.preferred-width + 26px);
+        height: root.cell * 0.38;
+        x: (root.cell - self.width) / 2;
+        y: root.idx < 8 ? root.cell * 0.99 : -self.height - root.cell * 0.03;
+        border-radius: self.height / 2;
+        background: root.kind == 0 ? #f4fbea : root.kind == 3 ? #eef0f4 : #fdeaea;
+        border-width: 1px;
+        border-color: root.tone;
+        opacity: root.phase == 1 ? 1.0 : 0.0;
+        animate opacity { duration: 320ms; }
+        bt := Text {
+            text: root.label;
+            color: root.kind == 0 ? #3f7d24 : root.kind == 3 ? #4b5565 : #b42626;
+            font-size: root.cell * 0.18;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        width: root.cell * 0.46;
+        height: root.cell * 0.46;
+        border-radius: self.width / 2;
+        x: root.cell - self.width * 0.8;
+        y: self.height * -0.2;
+        background: root.tone;
+        border-width: 2px;
+        border-color: #ffffff2e;
+        opacity: root.phase == 2 ? 1.0 : 0.0;
+        animate opacity { duration: 420ms; easing: ease-out; }
+        Image {
+            source: root.icon;
+            colorize: #ffffff;
+            width: parent.width * 0.62;
+            height: parent.height * 0.62;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            image-fit: contain;
+        }
+    }
 }
 
 component Stepper inherits Rectangle {
@@ -379,6 +592,23 @@ export component MainWindow inherits Window {
     in-out property <int> tab: 0;
     in property <string> ana-info;
     in property <int> mode-idx: 0;
+    in property <int> fx-phase: 0;
+    in property <int> fx1-cell: -1;
+    in property <int> fx1-kind: 0;
+    in property <string> fx1-text;
+    in property <int> fx1-piece: 5;
+    in property <int> fx2-cell: -1;
+    in property <int> fx2-kind: 1;
+    in property <string> fx2-text;
+    in property <int> fx2-piece: 11;
+    in property <[GRow]> grade-rows;
+    in property <color> accw-col: transparent;
+    in property <color> accb-col: transparent;
+    in property <string> rate-w: "—";
+    in property <string> rate-b: "—";
+    in property <string> key-title;
+    in-out property <bool> sum-collapsed: false;
+    property <[image]> fx-icons: [@image-url("icons/crown.svg"), @image-url("icons/mate.svg"), @image-url("icons/flag.svg"), @image-url("icons/draw.svg")];
     in property <bool> review-busy: false;
     in property <float> review-progress: 0;
     in property <string> review-text;
@@ -470,6 +700,7 @@ export component MainWindow inherits Window {
     callback stop-review();
     callback graph-click(float);
     callback rep-click(int);
+    callback grade-click(int);
     callback arch-click(int);
     callback arch-open(int);
     callback arch-delete(int);
@@ -515,7 +746,8 @@ export component MainWindow inherits Window {
     changed scroll-y => { moves-view.content-y = root.scroll-y; }
 
     // ---------------- geometry ----------------
-    property <length> panel-w: 452px;
+    property <length> panel-w: 516px;
+    property <length> rail-w: 74px;
     property <length> pad: 16px;
     property <length> bar-h: 54px;
     property <length> eval-w: 26px;
@@ -523,7 +755,7 @@ export component MainWindow inherits Window {
     property <length> bs: max(240px, min(root.left-w - root.eval-w - 3 * root.pad, root.height - 2 * root.bar-h - 4 * root.pad));
     property <length> cell: root.bs / 8;
     property <length> content-w: root.bs + root.eval-w + 10px;
-    property <length> x0: (root.left-w - root.content-w) / 2;
+    property <length> x0: root.panel-w + (root.left-w - root.content-w) / 2;
     property <length> y0: (root.height - (root.bs + 2 * root.bar-h + 2 * 8px)) / 2;
 
     pure function idx(x: length, y: length) -> int {
@@ -636,6 +868,29 @@ export component MainWindow inherits Window {
             }
         }
 
+        if root.fx1-cell >= 0 && root.fx-phase > 0: KingFx {
+            x: Math.mod(root.fx1-cell, 8) * root.cell;
+            y: Math.floor(root.fx1-cell / 8) * root.cell;
+            cell: root.cell;
+            idx: root.fx1-cell;
+            phase: root.fx-phase;
+            kind: root.fx1-kind;
+            label: root.fx1-text;
+            icon: root.fx-icons[root.fx1-kind];
+            piece: root.piece-images[root.fx1-piece];
+        }
+        if root.fx2-cell >= 0 && root.fx-phase > 0: KingFx {
+            x: Math.mod(root.fx2-cell, 8) * root.cell;
+            y: Math.floor(root.fx2-cell / 8) * root.cell;
+            cell: root.cell;
+            idx: root.fx2-cell;
+            phase: root.fx-phase;
+            kind: root.fx2-kind;
+            label: root.fx2-text;
+            icon: root.fx-icons[root.fx2-kind];
+            piece: root.piece-images[root.fx2-piece];
+        }
+
         for a in root.arrows: Path {
             x: 0; y: 0; width: root.bs; height: root.bs;
             viewbox-width: 800; viewbox-height: 800;
@@ -697,13 +952,36 @@ export component MainWindow inherits Window {
 
     // ================= right panel =================
     Rectangle {
-        x: root.left-w;
+        x: 0;
         y: 0;
         width: root.panel-w;
         height: root.height;
         background: #12151b;
-        Rectangle { x: 0; width: 1px; background: #2a3140; }
+        Rectangle { x: parent.width - 1px; width: 1px; background: #2a3140; }
 
+        HorizontalLayout {
+            Rectangle {
+                width: root.rail-w;
+                background: #0e1116;
+                Rectangle { x: parent.width - 1px; width: 1px; background: #20262f; }
+                VerticalLayout {
+                    padding: 8px;
+                    padding-top: 12px;
+                    spacing: 3px;
+                    RailBtn { icon: @image-url("icons/play.svg"); text: Tr.t-play; active: root.tab == 0; clicked => { root.set-tab(0); } }
+                    RailBtn { icon: @image-url("icons/analysis.svg"); text: Tr.t-analysis; active: root.tab == 1; clicked => { root.set-tab(1); } }
+                    RailBtn { icon: @image-url("icons/review.svg"); text: Tr.t-review; active: root.tab == 2; clicked => { root.set-tab(2); } }
+                    RailBtn { icon: @image-url("icons/archive.svg"); text: Tr.t-archive; active: root.tab == 3; clicked => { root.set-tab(3); } }
+                    RailBtn { icon: @image-url("icons/chesscom.svg"); text: Tr.t-chesscom; active: root.tab == 4; clicked => { root.set-tab(4); } }
+                    RailBtn { icon: @image-url("icons/live.svg"); text: Tr.t-live; active: root.tab == 5; clicked => { root.set-tab(5); } }
+                    RailBtn { icon: @image-url("icons/openings.svg"); text: Tr.t-openings; active: root.tab == 6; clicked => { root.set-tab(6); } }
+                    RailBtn { icon: @image-url("icons/explorer.svg"); text: Tr.t-explorer; active: root.tab == 7; clicked => { root.set-tab(7); } }
+                    RailBtn { icon: @image-url("icons/traps.svg"); text: Tr.t-traps; active: root.tab == 8; clicked => { root.set-tab(8); } }
+                    RailBtn { icon: @image-url("icons/editor.svg"); text: Tr.t-editor; active: root.tab == 9; clicked => { root.set-tab(9); } }
+                    Rectangle { vertical-stretch: 1; }
+                    RailBtn { icon: @image-url("icons/settings.svg"); text: Tr.t-settings; active: root.tab == 10; clicked => { root.set-tab(10); } }
+                }
+            }
         VerticalLayout {
             padding: 14px;
             spacing: 8px;
@@ -720,26 +998,6 @@ export component MainWindow inherits Window {
                     horizontal-alignment: right;
                     overflow: elide;
                 }
-            }
-
-            HorizontalLayout {
-                height: 28px;
-                spacing: 4px;
-                TabBtn { text: Tr.t-play; active: root.tab == 0; clicked => { root.set-tab(0); } }
-                TabBtn { text: Tr.t-analysis; active: root.tab == 1; clicked => { root.set-tab(1); } }
-                TabBtn { text: Tr.t-review; active: root.tab == 2; clicked => { root.set-tab(2); } }
-                TabBtn { text: Tr.t-archive; active: root.tab == 3; clicked => { root.set-tab(3); } }
-                TabBtn { text: Tr.t-chesscom; active: root.tab == 4; clicked => { root.set-tab(4); } }
-                TabBtn { text: Tr.t-live; active: root.tab == 5; clicked => { root.set-tab(5); } }
-            }
-            HorizontalLayout {
-                height: 28px;
-                spacing: 4px;
-                TabBtn { text: Tr.t-openings; active: root.tab == 6; clicked => { root.set-tab(6); } }
-                TabBtn { text: Tr.t-explorer; active: root.tab == 7; clicked => { root.set-tab(7); } }
-                TabBtn { text: Tr.t-traps; active: root.tab == 8; clicked => { root.set-tab(8); } }
-                TabBtn { text: Tr.t-editor; active: root.tab == 9; clicked => { root.set-tab(9); } }
-                TabBtn { text: Tr.t-settings; active: root.tab == 10; clicked => { root.set-tab(10); } }
             }
 
             // ===================== tab bodies =====================
@@ -829,48 +1087,80 @@ export component MainWindow inherits Window {
                 }
 
                 // ---- 2 REVIEW ----
-                if root.tab == 2: VerticalLayout {
-                    spacing: 6px;
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: 6px;
-                        Btn { text: Tr.quick-review; enabled: !root.review-busy; primary: true; horizontal-stretch: 1; clicked => { root.run-review(0); } }
-                        Btn { text: Tr.deep-review; enabled: !root.review-busy; horizontal-stretch: 1; clicked => { root.run-review(1); } }
-                        if root.review-busy: Btn { text: Tr.stop; width: 64px; clicked => { root.stop-review(); } }
-                    }
-                    if root.review-busy: Rectangle {
-                        height: 18px;
-                        Rectangle { y: 7px; height: 4px; border-radius: 2px; background: #2a3140; Rectangle { width: parent.width * root.review-progress; height: 4px; border-radius: 2px; background: #5aa9ff; } }
-                        Text { text: root.review-text; font-size: 10px; color: #8c97a8; y: -2px; horizontal-alignment: right; }
-                    }
-                    if root.has-report: HorizontalLayout {
-                        height: 44px;
+                if root.tab == 2: ScrollView {
+                    VerticalLayout {
+                        padding-right: 10px;
                         spacing: 8px;
-                        Rectangle {
-                            border-radius: 10px; background: #1d222b;
-                            VerticalLayout { alignment: center; Text { text: Tr.white + "  " + Tr.accuracy; color: #8c97a8; font-size: 10px; horizontal-alignment: center; } Text { text: root.acc-w; color: #f2f4f8; font-size: 18px; font-weight: 800; horizontal-alignment: center; } }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 6px;
+                            Btn { text: Tr.quick-review; enabled: !root.review-busy; primary: true; horizontal-stretch: 1; clicked => { root.run-review(0); } }
+                            Btn { text: Tr.deep-review; enabled: !root.review-busy; horizontal-stretch: 1; clicked => { root.run-review(1); } }
+                            if root.review-busy: Btn { text: Tr.stop; width: 64px; clicked => { root.stop-review(); } }
                         }
-                        Rectangle {
-                            border-radius: 10px; background: #1d222b;
-                            VerticalLayout { alignment: center; Text { text: Tr.black + "  " + Tr.accuracy; color: #8c97a8; font-size: 10px; horizontal-alignment: center; } Text { text: root.acc-b; color: #f2f4f8; font-size: 18px; font-weight: 800; horizontal-alignment: center; } }
+                        if root.review-busy: Rectangle {
+                            height: 18px;
+                            Rectangle { y: 7px; height: 4px; border-radius: 2px; background: #2a3140; Rectangle { width: parent.width * root.review-progress; height: 4px; border-radius: 2px; background: #5aa9ff; } }
+                            Text { text: root.review-text; font-size: 10px; color: #8c97a8; y: -2px; horizontal-alignment: right; }
                         }
-                    }
-                    if root.has-report: Rectangle {
-                        height: self.width * 0.15;
-                        border-radius: 8px;
-                        background: #1b1e24;
-                        clip: true;
-                        Path { width: parent.width; height: parent.height; viewbox-width: 400; viewbox-height: 60; commands: root.graph-cmd; fill: #e9edf3; }
-                        Rectangle { x: parent.width * root.graph-marker; width: 2px; background: #5aa9ff; }
-                        Rectangle { y: parent.height / 2; height: 1px; background: #5a6578aa; }
-                        TouchArea { mouse-cursor: pointer; clicked => { root.graph-click(self.mouse-x / self.width); } }
-                    }
-                    RowList {
-                        vertical-stretch: 1;
-                        rows: root.rep-rows;
-                        total-h: root.rep-h;
-                        empty: "—";
-                        clicked(i) => { root.rep-click(i); }
+                        if root.has-report: Rectangle {
+                            height: self.width * 0.15;
+                            border-radius: 8px;
+                            background: #1b1e24;
+                            clip: true;
+                            Path { width: parent.width; height: parent.height; viewbox-width: 400; viewbox-height: 60; commands: root.graph-cmd; fill: #e9edf3; }
+                            Rectangle { x: parent.width * root.graph-marker; width: 2px; background: #5aa9ff; }
+                            Rectangle { y: parent.height / 2; height: 1px; background: #5a6578aa; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.graph-click(self.mouse-x / self.width); } }
+                        }
+                        if root.has-report: Rectangle {
+                            height: sum-lay.preferred-height + 24px;
+                            border-radius: 14px;
+                            background: #1c1a19;
+                            border-width: 1px;
+                            border-color: #2f2b28;
+                            sum-lay := VerticalLayout {
+                                padding: 12px;
+                                spacing: 4px;
+                                BoxRow { label: Tr.accuracy; w: root.acc-w; b: root.acc-b; wcol: root.accw-col; bcol: root.accb-col; }
+                                Rectangle { height: 1px; background: #3a3532; }
+                                if !root.sum-collapsed: VerticalLayout {
+                                    spacing: 0px;
+                                    for g in root.grade-rows: SumRow {
+                                        label: g.label;
+                                        icon: g.icon;
+                                        tone: g.col;
+                                        w: g.w;
+                                        b: g.b;
+                                        sel: g.sel;
+                                        wf: g.wf;
+                                        bf: g.bf;
+                                        clicked => { root.grade-click(g.id); }
+                                    }
+                                }
+                                Rectangle {
+                                    height: 24px;
+                                    Text { text: root.sum-collapsed ? "⌄" : "⌃"; color: #8b8582; font-size: 20px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.sum-collapsed = !root.sum-collapsed; } }
+                                }
+                                Rectangle { height: 1px; background: #3a3532; }
+                                BoxRow { label: Tr.game-rating; w: root.rate-w; b: root.rate-b; }
+                            }
+                        }
+                        if root.has-report: Label { height: 22px; text: root.key-title; color: #8c97a8; font-size: 12px; font-weight: 700; }
+                        if root.has-report: VerticalLayout {
+                            spacing: 2px;
+                            for r in root.rep-rows: Rectangle {
+                                height: 30px;
+                                border-radius: 7px;
+                                background: rta.has-hover ? #222834 : #181c23;
+                                if r.has-icon: Image { x: 8px; y: 5px; width: 20px; height: 20px; source: r.icon; image-fit: contain; }
+                                Text { x: 36px; width: parent.width - 150px; height: parent.height; text: r.title; color: #e8ecf3; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                                Text { x: parent.width - 150px; width: 76px; height: parent.height; text: r.sub; color: #8c97a8; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                Text { x: parent.width - 70px; width: 62px; height: parent.height; text: r.right; color: r.tone < 0 ? #ff8a96 : #c4cddb; font-size: 12px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+                                rta := TouchArea { mouse-cursor: pointer; clicked => { root.rep-click(r.id); } }
+                            }
+                        }
                     }
                 }
 
@@ -1144,6 +1434,7 @@ export component MainWindow inherits Window {
                     horizontal-alignment: Tr.rtl ? right : left;
                 }
             }
+        }
         }
     }
 

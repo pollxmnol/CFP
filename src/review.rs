@@ -291,6 +291,20 @@ pub fn classify(c: &Ctx) -> Option<Graded> {
     Some(Graded { grade, loss, best_san })
 }
 
+/// Rough performance rating estimated from the accuracy (an estimate, not a measurement).
+pub fn est_rating(acc: f64) -> i32 {
+    const PTS: [(f64, f64); 9] = [(0.0, 100.0), (40.0, 300.0), (60.0, 600.0), (70.0, 800.0), (80.0, 1050.0), (85.0, 1350.0), (90.0, 1750.0), (95.0, 2300.0), (100.0, 3000.0)];
+    let a = acc.clamp(0.0, 100.0);
+    for w in PTS.windows(2) {
+        if a <= w[1].0 {
+            let t = (a - w[0].0) / (w[1].0 - w[0].0);
+            let v = w[0].1 + t * (w[1].1 - w[0].1);
+            return ((v / 50.0).round() * 50.0) as i32;
+        }
+    }
+    3000
+}
+
 pub fn move_accuracy(loss: f64) -> f64 {
     (103.1668 * (-0.04354 * loss).exp() - 3.1669).clamp(0.0, 100.0)
 }
@@ -385,6 +399,13 @@ mod tests {
         let b2 = ev(true, 18, &[(900, &["e2e4"]), (200, &["d2d4"])]);
         let a2 = ev(false, 18, &[(-20, &["e7e5"])]);
         assert_eq!(graded("a2a3", &b2, &a2, None).grade, Grade::MissedWin);
+    }
+
+    #[test]
+    fn rating_estimate_is_monotonic() {
+        assert!(est_rating(79.0) < est_rating(90.0));
+        assert_eq!(est_rating(80.0), 1050);
+        assert!(est_rating(0.0) >= 100);
     }
 
     #[test]

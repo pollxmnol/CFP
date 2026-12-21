@@ -78,11 +78,11 @@ pub fn run(root: &str, args: &[String]) {
     create_app(&ui, root);
 
     // same geometry as ui/main.slint
-    let (panel, pad, bar, evalw) = (452.0f32, 16.0f32, 54.0f32, 26.0f32);
+    let (panel, pad, bar, evalw) = (516.0f32, 16.0f32, 54.0f32, 26.0f32);
     let left = w as f32 - panel;
     let bs = (left - evalw - 3.0 * pad).min(h as f32 - 2.0 * bar - 4.0 * pad).max(240.0);
     let content = bs + evalw + 10.0;
-    let x0 = (left - content) / 2.0;
+    let x0 = panel + (left - content) / 2.0;
     let y0 = (h as f32 - (bs + 2.0 * bar + 16.0)) / 2.0;
     let (bx, by, cell) = (x0 + evalw + 10.0, y0 + bar + 8.0, bs / 8.0);
     let flipped = std::cell::Cell::new(false);
@@ -191,6 +191,9 @@ pub fn run(root: &str, args: &[String]) {
                 let (k, d) = arg.split_once(',').unwrap_or(("0", "1"));
                 with_app(|a| a.pack_step(k.parse().unwrap_or(0), d.parse().unwrap_or(1)));
             }
+            "ccwatch" => {
+                with_app(|a| a.cc_watch(arg.parse().unwrap_or(0)));
+            }
             "ccreview" => {
                 with_app(|a| a.cc_review(arg.parse().unwrap_or(0)));
             }
@@ -221,7 +224,7 @@ pub fn run(root: &str, args: &[String]) {
                 println!("SAN: {}", s);
             }
             "state" => {
-                let s = with_app(|a| format!("fen={} lines={} thinking={} engine_name='{}'", a.game.fen(), a.lines.len(), a.thinking, a.engine_name)).unwrap();
+                let s = with_app(|a| format!("fen={} lines={} thinking={} live_grades={} bar={:?}", a.game.fen(), a.lines.len(), a.thinking, a.live_grades.len(), a.last_bar)).unwrap();
                 println!("STATE: {}", s);
             }
             _ => eprintln!("unknown step {}", tok),

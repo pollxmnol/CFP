@@ -13,7 +13,7 @@ use crate::app::*;
 use crate::engine::{self, engine, SearchOpts};
 use crate::game::*;
 use crate::review::{self, Ctx, Ev, Grade, Graded, Term};
-use crate::{archive, chesscom, logf, perf, MainWindow, Row};
+use crate::{archive, chesscom, logf, perf, GRow, MainWindow, Row};
 
 #[derive(Clone)]
 pub struct MoveSnap {
@@ -49,13 +49,6 @@ pub fn grade_all(snaps: &[MoveSnap]) -> Vec<Option<Graded>> {
         out.push(g);
     }
     out
-}
-
-fn satisfied(fen: &str, depth: i32, movetime: i32) -> bool {
-    match get_ev(fen) {
-        Some(e) => e.terminal.is_some() || e.depth >= depth || e.cap_ms >= movetime as i64,
-        None => false,
-    }
 }
 
 const CLASSES: [&str; 5] = ["all", "rapid", "blitz", "bullet", "daily"];
@@ -308,15 +301,28 @@ impl App {
         let have = self.has_report && self.grades_sig == self.sig();
         ui.set_has_report(have);
         if !have {
+            ui.set_grade_rows(ModelRc::new(VecModel::from(Vec::<GRow>::new())));
             let (m, h) = finish_rows(vec![]);
             ui.set_rep_rows(m);
             ui.set_rep_h(h);
             return;
         }
         let sum = self.summary();
-        let fmt = |a: Option<f64>| a.map(|x| format!("{:.0}%", x)).unwrap_or_else(|| "—".into());
+        let fmt = |a: Option<f64>| a.map(|x| format!("{:.1}", x)).unwrap_or_else(|| "—".into());
         ui.set_acc_w(fmt(sum.w.acc).into());
         ui.set_acc_b(fmt(sum.b.acc).into());
+        let tier = |a: Option<f64>| match a {
+            Some(x) if x >= 90.0 => col(0x58c470),
+            Some(x) if x >= 80.0 => col(0xa4c84a),
+            Some(x) if x >= 65.0 => col(0xf0c040),
+            Some(_) => col(0xff8a5c),
+            None => slint::Color::from_argb_u8(0, 0, 0, 0),
+        };
+        ui.set_accw_col(tier(sum.w.acc));
+        ui.set_accb_col(tier(sum.b.acc));
+        let rate = |a: Option<f64>| a.map(|x| review::est_rating(x).to_string()).unwrap_or_else(|| "—".into());
+        ui.set_rate_w(rate(sum.w.acc).into());
+        ui.set_rate_b(rate(sum.b.acc).into());
 
         // evaluation graph: white's share of the win chance over the game
         let n = self.game.moves.len();
@@ -330,54 +336,74 @@ impl App {
         ui.set_graph_cmd(d.into());
         ui.set_graph_marker(if n == 0 { 0.0 } else { self.game.view as f32 / n as f32 });
 
-        // grouped report
-        let mut rows: Vec<Row> = vec![];
-        let mut ids = vec![];
+        // summary table (one row per grade, like a game-review card)
+        let order = [Grade::Brilliant, Grade::Great, Grade::Best, Grade::Excellent, Grade::Good, Grade::Book, Grade::Forced, Grade::Inaccuracy, Grade::Mistake, Grade::Miss, Grade::MissedWin, Grade::Blunder];
+        let (tw, tb) = (sum.w.counts.values().sum::<u32>().max(1) as f32, sum.b.counts.values().sum::<u32>().max(1) as f32);
+        let mut grows = vec![];
+        for g in order {
+            let gi = Grade::ORDER.iter().position(|x| *x == g).unwrap_or(0);
+            let (cw, cb) = (*sum.w.counts.get(g.key()).unwrap_or(&0), *sum.b.counts.get(g.key()).unwrap_or(&0));
+            grows.push(GRow {
+                id: gi as i32,
+                label: self.x(&format!("g-{}", g.key())).into(),
+                icon: self.icon_imgs.get(gi).cloned().unwrap_or_default(),
+                col: col(g.color()),
+                w: cw as i32,
+                b: cb as i32,
+                sel: self.rep_filter == Some(gi),
+                wf: cw as f32 / tw,
+                bf: cb as f32 / tb,
+            });
+        }
+        ui.set_grade_rows(ModelRc::new(VecModel::from(grows)));
+
+        // list of moves: the chosen grade, or the key moments
         let root_white = self.root_white();
         let start_no = parse_fen(&self.game.fen_at(0)).map(|p| shakmaty::Position::fullmoves(&p).get()).unwrap_or(1) as usize;
-        for (gi, g) in Grade::ORDER.iter().enumerate() {
-            let idxs: Vec<usize> = (0..n).filter(|&i| self.grade_at(i).map(|x| x.grade) == Some(*g)).collect();
-            if idxs.is_empty() {
+        let key = |g: Grade| matches!(g, Grade::Brilliant | Grade::Great | Grade::Inaccuracy | Grade::Mistake | Grade::Miss | Grade::Blunder | Grade::MissedWin);
+        let mut rows: Vec<Row> = vec![];
+        for i in 0..n {
+            let gr = match self.grade_at(i) {
+                Some(g) => g,
+                None => continue,
+            };
+            let gi = Grade::ORDER.iter().position(|x| *x == gr.grade).unwrap_or(0);
+            let show = match self.rep_filter {
+                Some(f) => f == gi,
+                None => key(gr.grade),
+            };
+            if !show {
                 continue;
             }
-            let (mut wc, mut bc) = (0, 0);
-            for &i in &idxs {
-                if (i % 2 == 0) == root_white { wc += 1 } else { bc += 1 }
-            }
-            let mut r = row(1000 + gi as i32, 1, self.x(&format!("g-{}", g.key())), "", &format!("{} · {}", wc, bc));
-            r.col = col(g.color());
+            let white = (i % 2 == 0) == root_white;
+            let no = start_no + (i + if root_white { 0 } else { 1 }) / 2;
+            let san = &self.game.moves[i].san;
+            let title = if white { format!("{}. {}", no, san) } else { format!("{}… {}", no, san) };
+            let sub = if gr.best_san.is_empty() { String::new() } else { format!("↳ {}", gr.best_san) };
+            let right = if gr.loss >= 1.0 { format!("−{:.0}", gr.loss) } else { String::new() };
+            let mut r = row(i as i32, 2, &title, &sub, &right);
+            r.tone = if gr.grade.bad() { -1 } else { 0 };
+            r.icon = self.icon_imgs.get(gi).cloned().unwrap_or_default();
+            r.has_icon = true;
             rows.push(r);
-            ids.push(1000 + gi as i32);
-            if self.rep_open.contains(&gi) {
-                for &i in &idxs {
-                    let white = (i % 2 == 0) == root_white;
-                    let no = start_no + (i + if root_white { 0 } else { 1 }) / 2;
-                    let san = &self.game.moves[i].san;
-                    let title = if white { format!("{}. {}", no, san) } else { format!("{}… {}", no, san) };
-                    let gr = self.grade_at(i).unwrap();
-                    let sub = if gr.best_san.is_empty() { String::new() } else { format!("↳ {}", gr.best_san) };
-                    let right = if gr.loss >= 1.0 { format!("−{:.0}", gr.loss) } else { String::new() };
-                    let mut r = row(i as i32, 2, &title, &sub, &right);
-                    r.tone = if g.bad() { -1 } else { 0 };
-                    rows.push(r);
-                    ids.push(i as i32);
-                }
-            }
         }
-        self.rep_ids = ids;
+        ui.set_key_title(match self.rep_filter {
+            Some(f) => self.x(&format!("g-{}", Grade::ORDER[f].key())).to_string(),
+            None => self.x("key-moments").to_string(),
+        }.into());
         let (m, h) = finish_rows(rows);
         ui.set_rep_rows(m);
         ui.set_rep_h(h);
     }
 
+    pub fn grade_click(&mut self, gi: i32) {
+        let gi = gi.max(0) as usize;
+        self.rep_filter = if self.rep_filter == Some(gi) { None } else { Some(gi) };
+        self.refresh();
+    }
+
     pub fn rep_click(&mut self, id: i32) {
-        if id >= 1000 {
-            let gi = (id - 1000) as usize;
-            if !self.rep_open.remove(&gi) {
-                self.rep_open.insert(gi);
-            }
-            self.refresh();
-        } else {
+        if id >= 0 {
             self.goto(id as usize + 1);
         }
     }

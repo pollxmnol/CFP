@@ -109,6 +109,13 @@ pub fn create_app(ui: &MainWindow, root: &str) {
         ed: Editor { grid: Game::new().board(), tool: -1, white: true, castle: [true; 4], msg: String::new() },
         device_text: String::new(),
         game_id: 0,
+        live_grades: std::collections::HashMap::new(),
+        keys: vec![],
+        keys_sig: String::new(),
+        last_bar: (0.5, "0.0".to_string()),
+        rep_filter: None,
+        end_phase: 2,
+        fx_timer: slint::Timer::default(),
     };
     a.apply_lang();
     a.apply_pieces();
@@ -217,6 +224,7 @@ pub fn create_app(ui: &MainWindow, root: &str) {
     cb!(on_stop_review, |a| a.review_cancel.store(true, Ordering::Relaxed));
     cb!(on_graph_click, |a, f| a.graph_click(f));
     cb!(on_rep_click, |a, i| a.rep_click(i));
+    cb!(on_grade_click, |a, i| a.grade_click(i));
     cb!(on_arch_click, |a, i| a.arch_open(i.max(0) as usize));
     cb!(on_arch_open, |a, i| a.arch_open(i.max(0) as usize));
     cb!(on_arch_delete, |a, i| a.arch_delete(i.max(0) as usize));
