@@ -5,54 +5,91 @@
 
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::logf;
 
+#[derive(Default)]
 struct Store {
     loaded: bool,
     games: Vec<Value>,
 }
 
-static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| Mutex::new(Store { loaded: false, games: vec![] }));
+static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| Mutex::new(Store::default()));
 
 fn archive_path() -> PathBuf {
     PathBuf::from(crate::user_dir()).join("archive.json")
 }
 
-fn load_into(store: &mut Store) {
+/// Reads the archive once. A damaged file is copied aside before anything can
+/// overwrite it; if it cannot be read or copied, the store stays "not loaded",
+/// which blocks all writing (and the next call tries again).
+fn load_from(store: &mut Store, path: &Path) {
     if store.loaded {
         return;
     }
-    store.loaded = true;
-    let path = archive_path();
-    match std::fs::read_to_string(&path) {
-        Ok(txt) => match serde_json::from_str::<Value>(&txt) {
-            Ok(v) => {
-                if let Some(arr) = v.get("games").and_then(|g| g.as_array()) {
-                    store.games = arr.clone();
-                }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            store.loaded = true;
+            return;
+        }
+        Err(e) => {
+            logf(&format!("archive.json read: {}", e));
+            return;
+        }
+    };
+    // Notepad may add a byte order mark
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let games = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("games").and_then(|g| g.as_array()).cloned());
+    match games {
+        Some(g) => store.games = g,
+        None => {
+            let mut n = now();
+            let mut backup = path.with_file_name(format!("archive.damaged-{}.json", n));
+            while backup.exists() {
+                n += 1;
+                backup = path.with_file_name(format!("archive.damaged-{}.json", n));
             }
-            Err(e) => logf(&format!("archive.json parse: {}", e)),
-        },
-        Err(_) => {}
+            if let Err(e) = std::fs::copy(path, &backup) {
+                logf(&format!("archive.json is damaged and could not be backed up: {}", e));
+                return;
+            }
+            logf(&format!("archive.json is damaged, copy kept at {}", backup.display()));
+        }
     }
+    store.loaded = true;
 }
 
-fn persist(store: &Store) {
+fn load_into(store: &mut Store) {
+    load_from(store, &archive_path());
+}
+
+fn persist(store: &Store) -> bool {
+    if !store.loaded {
+        return false;
+    }
     let path = archive_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = json!({ "version": 1, "games": store.games });
     let tmp = path.with_extension("json.tmp");
-    if let Ok(txt) = serde_json::to_string(&body) {
-        if std::fs::write(&tmp, txt).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+    let done = serde_json::to_string(&body)
+        .map_err(|e| e.to_string())
+        .and_then(|txt| std::fs::write(&tmp, txt).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string()));
+    if let Err(e) = &done {
+        logf(&format!("archive.json write: {}", e));
     }
+    done.is_ok()
+}
+
+/// Stable 12-character id for a local game (FNV-1a).
+pub fn local_id(key: &str) -> String {
+    let h = key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    format!("l{:011x}", h & 0xfff_ffff_ffff)
 }
 
 fn now() -> u64 {
@@ -99,7 +136,9 @@ pub fn save(mut entry: Value) -> Result<Value, String> {
     } else {
         store.games.insert(0, entry);
     }
-    persist(&store);
+    if !persist(&store) {
+        return Err("archive not writable".into());
+    }
     Ok(json!({ "ok": true, "id": id, "count": store.games.len() }))
 }
 
@@ -153,4 +192,56 @@ pub fn delete(id: &str) -> Value {
         persist(&store);
     }
     json!({ "ok": true, "removed": removed, "count": store.games.len() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cfp-arch-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn damaged_file_is_backed_up_first() {
+        let d = dir("bad");
+        let p = d.join("archive.json");
+        std::fs::write(&p, "{\"games\":[{\"id\":\"OLD\"}").unwrap();
+        let mut s = Store::default();
+        load_from(&mut s, &p);
+        assert!(s.loaded && s.games.is_empty());
+        let copy = std::fs::read_dir(&d).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("archive.damaged-")).unwrap();
+        assert!(std::fs::read_to_string(copy.path()).unwrap().contains("OLD"));
+    }
+
+    #[test]
+    fn unreadable_file_blocks_writing() {
+        let d = dir("dir");
+        let mut s = Store::default();
+        load_from(&mut s, &d); // a directory: reading fails, but not with NotFound
+        assert!(!s.loaded && !persist(&s));
+    }
+
+    #[test]
+    fn missing_file_and_byte_order_mark_are_fine() {
+        let d = dir("ok");
+        let mut s = Store::default();
+        load_from(&mut s, &d.join("none.json"));
+        assert!(s.loaded && s.games.is_empty());
+        let p = d.join("archive.json");
+        std::fs::write(&p, "\u{feff}{\"games\":[{\"id\":\"A\"}]}").unwrap();
+        let mut s = Store::default();
+        load_from(&mut s, &p);
+        assert_eq!(s.games.len(), 1);
+    }
+
+    #[test]
+    fn local_ids_are_stable_and_distinct() {
+        assert_eq!(local_id("e2e4"), local_id("e2e4"));
+        assert_ne!(local_id("e2e4"), local_id("d2d4"));
+        assert_eq!(local_id("e2e4").len(), 12);
+    }
 }

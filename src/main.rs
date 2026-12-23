@@ -3,8 +3,12 @@
 
 slint::include_modules!();
 
+mod anims;
 mod app;
 mod archive;
+mod clock;
+mod dl;
+mod motion;
 mod chesscom;
 mod common;
 mod data;
@@ -91,7 +95,6 @@ pub fn create_app(ui: &MainWindow, root: &str) {
         review_kind: 0,
         has_report: false,
         rep_open: HashSet::new(),
-        rep_ids: vec![],
         open_side: 0,
         trap_side: 0,
         open_items: vec![],
@@ -114,9 +117,18 @@ pub fn create_app(ui: &MainWindow, root: &str) {
         keys_sig: String::new(),
         last_bar: (0.5, "0.0".to_string()),
         rep_filter: None,
+        anims: anims::list(root),
+        anim_active: None,
+        anim_timer: slint::Timer::default(),
+        suppress_anim: false,
+        clock: None,
+        auto_flip: false,
+        dl_text: String::new(),
+        dl_busy: false,
         end_phase: 2,
         fx_timer: slint::Timer::default(),
     };
+    ui.set_time_labels(ModelRc::new(VecModel::from(clock::TIMES.iter().map(|t| slint::SharedString::from(t.0)).collect::<Vec<_>>())));
     a.apply_lang();
     a.apply_pieces();
     a.apply_sounds();
@@ -165,7 +177,25 @@ pub fn create_app(ui: &MainWindow, root: &str) {
     }
     cb!(on_board_down, |a, v| a.board_down(v as usize));
     cb!(on_board_up, |a, v| a.board_up(v as usize));
-    cb!(on_start_game, |a, b, s| a.start_game(b, s));
+    cb!(on_start_game, |a, b, s, t, f| a.start_game(b, s, t, f));
+    cb!(on_step_volume, |a, d| {
+        a.st.volume = (a.st.volume + d * 10).clamp(0, 100);
+        a.apply_sounds();
+        platform::play("move");
+        a.save_settings();
+        a.refresh();
+    });
+    cb!(on_toggle_mate_fx, |a| {
+        a.st.mate_fx = if a.st.mate_fx == "classic" { "video".into() } else { "classic".into() };
+        a.save_settings();
+        a.refresh();
+    });
+    cb!(on_dl_engine, |a| a.download_engine());
+    let ticker = slint::Timer::default();
+    ticker.start(slint::TimerMode::Repeated, Duration::from_millis(100), || {
+        with_app(|a| a.clock_tick());
+    });
+    std::mem::forget(ticker);
     cb!(on_flip, |a| {
         a.flipped = !a.flipped;
         a.refresh();

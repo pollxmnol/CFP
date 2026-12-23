@@ -114,7 +114,7 @@ pub fn piece_dir(root: &str, id: &str) -> PathBuf {
     PathBuf::from(format!("{}/Pieces", root)) // loose files (old layout)
 }
 
-type SoundMap = HashMap<String, &'static [u8]>;
+type SoundMap = HashMap<String, Arc<[u8]>>;
 static SOUND_CACHE: LazyLock<Mutex<HashMap<String, Arc<SoundMap>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Sounds of a pack, decoded once and kept for the whole run (PlaySound reads
@@ -134,7 +134,7 @@ pub fn sounds(root: &str, id: &str) -> Arc<SoundMap> {
                         if let Some(stem) = n.strip_suffix(".wav") {
                             let mut b = Vec::new();
                             if e.read_to_end(&mut b).is_ok() {
-                                m.insert(stem.to_string(), Box::leak(b.into_boxed_slice()));
+                                m.insert(stem.to_string(), Arc::<[u8]>::from(b));
                             }
                         }
                     }
@@ -146,7 +146,7 @@ pub fn sounds(root: &str, id: &str) -> Arc<SoundMap> {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) == Some("wav") {
                 if let (Some(stem), Ok(b)) = (p.file_stem().and_then(|s| s.to_str()), std::fs::read(&p)) {
-                    m.insert(stem.to_string(), Box::leak(b.into_boxed_slice()));
+                    m.insert(stem.to_string(), Arc::<[u8]>::from(b));
                 }
             }
         }

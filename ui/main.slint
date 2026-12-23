@@ -3,7 +3,7 @@ import { ScrollView, Palette } from "std-widgets.slint";
 
 export struct Cell {
     piece: int, light: bool, selected: bool, last: bool, target: bool,
-    capture: bool, check: bool, ghost: bool, file-label: string, rank-label: string,
+    capture: bool, check: bool, ghost: bool, tinted: bool, tint: color, file-label: string, rank-label: string,
 }
 export struct MoveRow { num: string, w: string, b: string, wi: int, bi: int, wcol: color, bcol: color }
 export struct Line { score: string, pv: string, tone: int }
@@ -90,6 +90,11 @@ export global Tr {
     in property <string> mode-deep: "Deep";
     in property <string> mode-custom: "Custom";
     in property <string> game-rating: "Game rating";
+    in property <string> volume: "Volume";
+    in property <string> anims-s: "Animation";
+    in property <string> dl-engine: "Download Stockfish";
+    in property <string> time-s: "Time";
+    in property <string> auto-flip: "Auto flip";
 }
 
 component Btn inherits Rectangle {
@@ -164,27 +169,6 @@ component Field inherits Rectangle {
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
     }
-}
-
-component TabBtn inherits Rectangle {
-    in property <string> text;
-    in property <bool> active: false;
-    callback clicked;
-    height: 28px;
-    border-radius: 8px;
-    background: active ? #223049 : ta.has-hover ? #1d222b : transparent;
-    border-width: 1px;
-    border-color: active ? #5aa9ff : #232a36;
-    Text {
-        text: root.text;
-        color: root.active ? #cfe4ff : #9aa6b8;
-        font-size: 12px;
-        font-weight: root.active ? 700 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component RailBtn inherits Rectangle {
@@ -326,8 +310,59 @@ component SumRow inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// one-shot animation on the destination square, one style per grade
+component MoveFx inherits Rectangle {
+    in property <int> kind;   // index in Grade::ORDER
+    in property <int> seq;
+    in property <color> tone;
+    property <float> t: 0;
+    changed seq => { self.t = 0; }
+    Timer { interval: 16ms; running: root.t < 1; triggered => { root.t = min(1, root.t + 0.022); } }
+    property <float> left: 1 - self.t;
+    property <float> wave: abs(sin(self.t * 1080deg));
+    // brilliant, great, tricky: expanding rings
+    if (root.kind == 0 || root.kind == 1 || root.kind == 5) && root.t < 1: Rectangle {
+        width: root.width * (0.6 + root.t * (root.kind == 0 ? 1.5 : 1.0));
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: root.kind == 5 ? self.width * 0.22 : self.width / 2;
+        border-width: root.width * 0.09 * root.left;
+        border-color: root.tone;
+        transform-rotation: root.kind == 5 ? root.t * 180deg : 0deg;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        opacity: root.left;
+    }
+    if root.kind == 0 && root.t < 1: Rectangle {
+        width: root.width * (0.3 + root.t);
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        border-width: 3px;
+        border-color: white;
+        opacity: root.left;
+    }
+    // book, forced: soft flash
+    if (root.kind == 6 || root.kind == 7) && root.t < 1: Rectangle {
+        background: root.tone;
+        opacity: sin(root.t * 180deg) * 0.7;
+    }
+    // mistake, miss, blunder, missed win: shaking and blinking frame
+    if root.kind >= 9 && root.t < 1: Rectangle {
+        x: sin(root.t * 2160deg) * root.width * (root.kind == 11 ? 0.16 : 0.08) * root.left;
+        width: root.width;
+        height: root.height;
+        border-width: root.width * (root.kind == 11 ? 0.12 : 0.08);
+        border-color: root.tone;
+        background: root.kind == 11 ? root.tone.with-alpha(0.5 * root.wave) : transparent;
+        opacity: root.kind == 10 || root.kind == 12 ? root.wave : root.left;
+    }
+}
+
 // win / loss effect on a king: coloured square + speech bubble, then a round badge
 component KingFx inherits Rectangle {
+    in property <bool> video;
     in property <length> cell;
     in property <int> idx;
     in property <int> phase;   // 1 = big, 2 = badge
@@ -344,24 +379,35 @@ component KingFx inherits Rectangle {
         animate opacity { duration: 380ms; easing: ease-out; }
     }
     Image { source: root.piece; width: root.cell; height: root.cell; image-fit: contain; }
+    if root.video && root.kind == 1: Image {
+        source: root.piece;
+        colorize: #d93b3b;
+        width: root.cell;
+        height: root.cell;
+        image-fit: contain;
+        opacity: root.phase == 1 ? 0.65 : 0.0;
+        animate opacity { duration: 380ms; }
+    }
     Image {
         source: root.icon;
         colorize: #ffffff;
         width: root.cell * 0.52;
         height: root.cell * 0.52;
         x: (root.cell - self.width) / 2;
-        y: root.cell * -0.02;
+        y: root.video ? root.cell * 0.3 : root.cell * -0.02;
         image-fit: contain;
-        opacity: (root.phase == 1 && root.kind == 0) ? 1.0 : 0.0;
+        opacity: (root.phase == 1 && (root.kind == 0 || (root.video && root.kind == 1))) ? 1.0 : 0.0;
         animate opacity { duration: 380ms; easing: ease-out; }
     }
     Rectangle {
         width: max(root.cell * 1.3, bt.preferred-width + 26px);
         height: root.cell * 0.38;
-        x: (root.cell - self.width) / 2;
-        y: root.idx < 8 ? root.cell * 0.99 : -self.height - root.cell * 0.03;
+        x: !root.video ? (root.cell - self.width) / 2
+            : Math.mod(root.idx, 8) == 7 ? root.cell - self.width : root.cell * 0.4;
+        y: !root.video ? (root.idx < 8 ? root.cell * 0.99 : -self.height - root.cell * 0.03)
+            : root.idx < 8 ? 0px : -self.height * 0.4;
         border-radius: self.height / 2;
-        background: root.kind == 0 ? #f4fbea : root.kind == 3 ? #eef0f4 : #fdeaea;
+        background: root.video ? white : root.kind == 0 ? #f4fbea : root.kind == 3 ? #eef0f4 : #fdeaea;
         border-width: 1px;
         border-color: root.tone;
         opacity: root.phase == 1 ? 1.0 : 0.0;
@@ -556,6 +602,14 @@ export component MainWindow inherits Window {
     in property <color> light-col: #e8e2d6;
     in property <color> dark-col: #7d9b7a;
     in property <image> badge-icon;
+    in property <bool> move-fx-on: false;
+    in property <int> move-fx-kind: 0;
+    in property <int> move-fx-seq: 0;
+    in property <color> move-fx-tone;
+    in property <bool> mate-video: true;
+    in property <string> mate-fx-label;
+    in property <string> mate-fx-name;
+    callback toggle-mate-fx();
     in property <bool> badge-on: false;
     in property <int> badge-cell: 0;
     in property <string> top-title;
@@ -592,6 +646,28 @@ export component MainWindow inherits Window {
     in-out property <int> tab: 0;
     in property <string> ana-info;
     in property <int> mode-idx: 0;
+    in property <string> top-time;
+    in property <string> bottom-time;
+    in property <bool> top-low: false;
+    in property <bool> bottom-low: false;
+    in property <bool> anim1-on: false;
+    in property <int> anim1-piece: 0;
+    in property <float> anim1-x: 0;
+    in property <float> anim1-y: 0;
+    in property <float> anim1-scale: 1;
+    in property <float> anim1-rot: 0;
+    in property <bool> anim2-on: false;
+    in property <int> anim2-piece: 0;
+    in property <float> anim2-x: 0;
+    in property <float> anim2-y: 0;
+    in property <float> anim2-scale: 1;
+    in property <float> anim2-rot: 0;
+    in property <string> anim-pack;
+    in property <string> st-volume;
+    in property <string> dl-text;
+    in property <[string]> time-labels;
+    in-out property <int> sel-time: 0;
+    in-out property <bool> sel-flip: false;
     in property <int> fx-phase: 0;
     in property <int> fx1-cell: -1;
     in property <int> fx1-kind: 0;
@@ -678,7 +754,9 @@ export component MainWindow inherits Window {
     // ---------------- callbacks ----------------
     callback board-down(int);
     callback board-up(int);
-    callback start-game(int, int);
+    callback start-game(int, int, int, bool);
+    callback step-volume(int);
+    callback dl-engine();
     callback flip();
     callback undo();
     callback resign();
@@ -793,6 +871,11 @@ export component MainWindow inherits Window {
             }
             Rectangle { width: 10px; Rectangle { width: 10px; height: 10px; border-radius: 5px; background: root.top-active ? #3ddc97 : transparent; } }
         }
+        if root.top-time != "": Rectangle {
+            x: parent.width - 112px; y: 8px; width: 112px; height: 38px; border-radius: 9px;
+            background: root.top-low ? #7a1f1f : #1d222b; border-width: 1px; border-color: root.top-low ? #ff5c6c : #2a3140;
+            Text { text: root.top-time; color: #f2f4f8; font-size: 20px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        }
     }
 
     Rectangle {
@@ -843,7 +926,7 @@ export component MainWindow inherits Window {
             width: root.cell;
             height: root.cell;
             background: root.has-board-image ? transparent : (c.light ? root.light-col : root.dark-col);
-            if c.last: Rectangle { background: #f6d84a77; }
+            if c.last: Rectangle { background: c.tinted ? c.tint : #f6d84a77; }
             if c.selected: Rectangle { background: #5aa9ff88; }
             if c.check: Rectangle { background: @radial-gradient(circle, #ff2d2dcc 0%, #ff2d2d00 78%); }
             if c.piece >= 0: Image {
@@ -869,6 +952,7 @@ export component MainWindow inherits Window {
         }
 
         if root.fx1-cell >= 0 && root.fx-phase > 0: KingFx {
+            video: root.mate-video;
             x: Math.mod(root.fx1-cell, 8) * root.cell;
             y: Math.floor(root.fx1-cell / 8) * root.cell;
             cell: root.cell;
@@ -880,6 +964,7 @@ export component MainWindow inherits Window {
             piece: root.piece-images[root.fx1-piece];
         }
         if root.fx2-cell >= 0 && root.fx-phase > 0: KingFx {
+            video: root.mate-video;
             x: Math.mod(root.fx2-cell, 8) * root.cell;
             y: Math.floor(root.fx2-cell / 8) * root.cell;
             cell: root.cell;
@@ -898,6 +983,33 @@ export component MainWindow inherits Window {
             fill: a.col;
         }
 
+        if root.anim1-on: Image {
+            source: root.piece-images[root.anim1-piece];
+            width: root.cell * root.anim1-scale;
+            height: root.cell * root.anim1-scale;
+            x: root.anim1-x * root.cell - (root.anim1-scale - 1) * root.cell / 2;
+            y: root.anim1-y * root.cell - (root.anim1-scale - 1) * root.cell / 2;
+            transform-rotation: root.anim1-rot * 1deg;
+            image-fit: contain;
+        }
+        if root.anim2-on: Image {
+            source: root.piece-images[root.anim2-piece];
+            width: root.cell * root.anim2-scale;
+            height: root.cell * root.anim2-scale;
+            x: root.anim2-x * root.cell - (root.anim2-scale - 1) * root.cell / 2;
+            y: root.anim2-y * root.cell - (root.anim2-scale - 1) * root.cell / 2;
+            transform-rotation: root.anim2-rot * 1deg;
+            image-fit: contain;
+        }
+        if root.move-fx-on: MoveFx {
+            x: Math.mod(root.badge-cell, 8) * root.cell;
+            y: Math.floor(root.badge-cell / 8) * root.cell;
+            width: root.cell;
+            height: root.cell;
+            kind: root.move-fx-kind;
+            seq: root.move-fx-seq;
+            tone: root.move-fx-tone;
+        }
         if root.badge-on && root.icons-on: Image {
             source: root.badge-icon;
             width: root.cell * 0.46;
@@ -947,6 +1059,11 @@ export component MainWindow inherits Window {
                 Text { text: root.bottom-sub; color: #8c97a8; font-size: 12px; overflow: elide; }
             }
             Rectangle { width: 10px; Rectangle { width: 10px; height: 10px; border-radius: 5px; background: root.bottom-active ? #3ddc97 : transparent; } }
+        }
+        if root.bottom-time != "": Rectangle {
+            x: parent.width - 112px; y: 8px; width: 112px; height: 38px; border-radius: 9px;
+            background: root.bottom-low ? #7a1f1f : #1d222b; border-width: 1px; border-color: root.bottom-low ? #ff5c6c : #2a3140;
+            Text { text: root.bottom-time; color: #f2f4f8; font-size: 20px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
         }
     }
 
@@ -1353,6 +1470,15 @@ export component MainWindow inherits Window {
                         PackPicker { label: Tr.pieces-s; value: root.piece-pack; step(d) => { root.pack-step(0, d); } }
                         PackPicker { label: Tr.sounds-s; value: root.sound-pack; step(d) => { root.pack-step(1, d); } }
                         PackPicker { label: Tr.boards-s; value: root.board-pack; step(d) => { root.pack-step(2, d); } }
+                        PackPicker { label: Tr.anims-s; value: root.anim-pack; step(d) => { root.pack-step(3, d); } }
+                        PackPicker { label: root.mate-fx-label; value: root.mate-fx-name; step(d) => { root.toggle-mate-fx(); } }
+                        Stepper { label: Tr.volume; value: root.st-volume; step(d) => { root.step-volume(d); } }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 6px;
+                            Btn { text: Tr.dl-engine; font: 12px; clicked => { root.dl-engine(); } }
+                        }
+                        if root.dl-text != "": Label { height: 18px; text: root.dl-text; color: #ffb648; font-size: 11px; }
 
                         HorizontalLayout {
                             height: 32px;
@@ -1505,6 +1631,17 @@ export component MainWindow inherits Window {
                     Btn { text: Tr.black; active: root.sel-side == 1; clicked => { root.sel-side = 1; } }
                     Btn { text: Tr.random; active: root.sel-side == 2; clicked => { root.sel-side = 2; } }
                 }
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 8px;
+                    Label { text: Tr.time-s; color: #8c97a8; font-size: 12px; }
+                    Btn { width: 150px; height: 22px; font: 11px; text: Tr.auto-flip; active: root.sel-flip; clicked => { root.sel-flip = !root.sel-flip; } }
+                }
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 5px;
+                    for t[i] in root.time-labels: Btn { text: t; font: 12px; active: root.sel-time == i; clicked => { root.sel-time = i; } }
+                }
                 Label { height: 18px; text: Tr.choose-opponent; color: #8c97a8; font-size: 12px; }
                 Btn { height: 38px; text: Tr.free-play; active: root.sel-bot < 0; clicked => { root.sel-bot = -1; } }
                 ScrollView {
@@ -1529,7 +1666,7 @@ export component MainWindow inherits Window {
                     height: 40px;
                     spacing: 10px;
                     Btn { text: Tr.cancel; horizontal-stretch: 1; clicked => { root.new-open = false; } }
-                    Btn { text: Tr.start; primary: true; horizontal-stretch: 2; clicked => { root.new-open = false; root.start-game(root.sel-bot, root.sel-side); } }
+                    Btn { text: Tr.start; primary: true; horizontal-stretch: 2; clicked => { root.new-open = false; root.start-game(root.sel-bot, root.sel-side, root.sel-time, root.sel-flip); } }
                 }
             }
         }

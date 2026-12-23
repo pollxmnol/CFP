@@ -3,7 +3,7 @@
 use shakmaty::fen::Fen;
 use shakmaty::san::{San, SanPlus};
 use shakmaty::uci::UciMove as Uci;
-use shakmaty::{CastlingMode, Chess, Color, EnPassantMode, Move, Outcome, Position, Role, Square};
+use shakmaty::{CastlingMode, Chess, Color, EnPassantMode, Move, Position, Role, Square};
 
 pub const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -24,17 +24,20 @@ pub enum End {
     Checkmate(Color), // winner
     Stalemate,
     Insufficient,
-    FiftyMove,
-    Repetition,
+    SeventyFiveMove,
+    Fivefold,
     Resign(Color), // winner
+    Timeout(Color), // winner
 }
 
+#[derive(Debug)]
 pub struct Game {
     pub root_fen: String,
     pub moves: Vec<MoveRec>,
     pos: Vec<Chess>, // pos[i] = position after i moves
     pub view: usize,
     pub resigned: Option<Color>, // winner
+    pub timed_out: Option<Color>, // winner
 }
 
 fn key(pos: &Chess) -> String {
@@ -90,7 +93,14 @@ impl Game {
             pos: vec![p],
             view: 0,
             resigned: None,
+            timed_out: None,
         }
+    }
+
+    /// The opening book is a tree of moves from the normal start position, so it
+    /// means nothing for a game that began from a custom FEN.
+    pub fn from_standard_start(&self) -> bool {
+        self.root_fen.split(' ').take(4).eq(START_FEN.split(' ').take(4))
     }
 
     pub fn current(&self) -> &Chess {
@@ -132,6 +142,24 @@ impl Game {
 
     pub fn fen(&self) -> String {
         Fen::from_position(self.current().clone(), EnPassantMode::Legal).to_string()
+    }
+
+    /// Start position plus the moves up to the displayed one, so the engine sees repetitions.
+    pub fn uci_position(&self) -> String {
+        let mut s = self.fen_at(0);
+        if self.view > 0 {
+            s.push_str(" moves");
+            for m in self.moves.iter().take(self.view) {
+                s.push(' ');
+                s.push_str(&m.uci);
+            }
+        }
+        s
+    }
+
+    /// Side to move at the end of the game, whatever is displayed.
+    pub fn head_turn(&self) -> Color {
+        self.head().turn()
     }
 
     pub fn turn(&self) -> Color {
@@ -177,6 +205,7 @@ impl Game {
         self.moves.truncate(self.view);
         self.pos.truncate(self.view + 1);
         self.resigned = None;
+        self.timed_out = None;
         self.moves.push(rec.clone());
         self.pos.push(next);
         self.view = self.moves.len();
@@ -203,10 +232,15 @@ impl Game {
         self.pos.truncate(keep + 1);
         self.view = keep;
         self.resigned = None;
+        self.timed_out = None;
     }
 
     pub fn resign(&mut self, loser: Color) {
         self.resigned = Some(!loser);
+    }
+
+    pub fn timeout(&mut self, loser: Color) {
+        self.timed_out = Some(!loser);
     }
 
     /// How the game ended at the head position, if it did.
@@ -214,21 +248,34 @@ impl Game {
         if let Some(w) = self.resigned {
             return Some(End::Resign(w));
         }
-        let p = self.head();
-        match p.outcome() {
-            Some(Outcome::Decisive { winner }) => return Some(End::Checkmate(winner)),
-            Some(Outcome::Draw) => {
-                return Some(if p.is_stalemate() { End::Stalemate } else { End::Insufficient });
+        if let Some(w) = self.timed_out {
+            // FIDE 6.9: no win on time for a side that cannot possibly mate
+            if self.head().has_insufficient_material(w) {
+                return Some(End::Insufficient);
             }
-            None => {}
+            return Some(End::Timeout(w));
         }
-        if p.halfmoves() >= 100 {
-            return Some(End::FiftyMove);
+        let p = self.head();
+        // Checkmate takes precedence over the 75-move automatic draw.
+        if p.is_checkmate() {
+            return Some(End::Checkmate(!p.turn()));
+        }
+        if p.is_stalemate() {
+            return Some(End::Stalemate);
+        }
+        if p.is_insufficient_material() {
+            return Some(End::Insufficient);
+        }
+        // FIDE automatic draw thresholds. The 50-move and threefold rules
+        // are claimable, not automatic; do not end a game merely because a
+        // player has reached a claimable position.
+        if p.halfmoves() >= 150 {
+            return Some(End::SeventyFiveMove);
         }
         let k = key(p);
         let n = self.pos.iter().filter(|q| key(q) == k).count();
-        if n >= 3 {
-            return Some(End::Repetition);
+        if n >= 5 {
+            return Some(End::Fivefold);
         }
         None
     }
@@ -259,7 +306,7 @@ impl Game {
 
     pub fn pgn(&self, white: &str, black: &str) -> String {
         let result = match self.end() {
-            Some(End::Checkmate(c)) | Some(End::Resign(c)) => {
+            Some(End::Checkmate(c)) | Some(End::Resign(c)) | Some(End::Timeout(c)) => {
                 if c == Color::White { "1-0" } else { "0-1" }
             }
             Some(_) => "1/2-1/2",
@@ -307,18 +354,28 @@ impl Game {
                 continue;
             }
             body.push_str(l);
-            body.push(' ');
+            body.push('\n');
         }
         let mut g = match fen {
             Some(f) => Game::from_fen(&f)?,
             None => Game::new(),
         };
-        // strip comments {..}, ;.. and variations (..)
-        let mut clean = String::new();
-        let (mut brace, mut paren) = (0, 0);
+        // Strip brace comments, semicolon-to-EOL comments, and nested
+        // variations. Semicolon comments must be consumed through the newline;
+        // skipping only the ';' leaves prose to be parsed as SAN.
+        let mut clean = String::with_capacity(body.len());
+        let (mut brace, mut paren, mut semicolon) = (0usize, 0usize, false);
         for ch in body.chars() {
+            if semicolon {
+                if ch == '\n' || ch == '\r' {
+                    semicolon = false;
+                    clean.push(' ');
+                }
+                continue;
+            }
             match ch {
-                '{' => brace += 1,
+                ';' if brace == 0 && paren == 0 => semicolon = true,
+                '{' if paren == 0 => brace += 1,
                 '}' if brace > 0 => brace -= 1,
                 '(' if brace == 0 => paren += 1,
                 ')' if brace == 0 && paren > 0 => paren -= 1,
@@ -327,17 +384,29 @@ impl Game {
             }
         }
         let mut count = 0;
-        for tok in clean.split_whitespace() {
-            let tok = tok.trim();
-            if tok.is_empty() || tok.starts_with('$') || tok.starts_with(';') {
+        for raw in clean.split_whitespace() {
+            let mut tok = raw.trim();
+            if tok.is_empty() || tok.starts_with('$') {
                 continue;
             }
             if matches!(tok, "1-0" | "0-1" | "1/2-1/2" | "*") {
                 break;
             }
-            // "12.e4" or "12..." prefixes
-            let tok = tok.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('.');
-            let tok = tok.trim_end_matches(['!', '?']);
+            // Move numbers may be separate ("12... e5") or attached
+            // ("12.e4", "12...e5"). Remove the complete numeric prefix.
+            let digits = tok.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 0 {
+                tok = &tok[digits..];
+                tok = tok.trim_start_matches('.');
+            }
+            if tok.is_empty() || tok == "..." {
+                continue;
+            }
+            // Ignore standalone annotation glyphs and common en-passant suffix.
+            if tok.chars().all(|c| matches!(c, '!' | '?')) || tok == "e.p." {
+                continue;
+            }
+            tok = tok.trim_end_matches(['!', '?']);
             if tok.is_empty() {
                 continue;
             }
@@ -391,16 +460,6 @@ pub fn piece_array(pos: &Chess) -> [i8; 64] {
     a
 }
 
-pub fn role_index(r: Role) -> usize {
-    match r {
-        Role::Pawn => 0,
-        Role::Knight => 1,
-        Role::Bishop => 2,
-        Role::Rook => 3,
-        Role::Queen => 4,
-        Role::King => 5,
-    }
-}
 
 /// Converts engine PV (UCI) to SAN from `fen`, at most `max` plies.
 pub fn pv_to_san(fen: &str, pv: &[String], max: usize) -> Vec<String> {
@@ -482,9 +541,18 @@ mod tests {
                 g.play_uci(u).unwrap();
             }
         }
-        assert_eq!(g.end(), Some(End::Repetition));
+        // Threefold is claimable, not an automatic end.
+        assert_eq!(g.end(), None);
+        for _ in 0..2 {
+            for u in ["g1f3", "g8f6", "f3g1", "f6g8"] {
+                g.play_uci(u).unwrap();
+            }
+        }
+        assert_eq!(g.end(), Some(End::Fivefold));
         let f = Game::from_fen("8/8/4k3/8/8/4K3/8/7R w - - 100 80").unwrap();
-        assert_eq!(f.end(), Some(End::FiftyMove));
+        assert_eq!(f.end(), None); // 50 moves are claimable, not automatic.
+        let f = Game::from_fen("8/8/4k3/8/8/4K3/8/7R w - - 150 105").unwrap();
+        assert_eq!(f.end(), Some(End::SeventyFiveMove));
     }
 
     #[test]
@@ -504,6 +572,12 @@ mod tests {
     }
 
     #[test]
+    fn book_applies_only_to_the_standard_start() {
+        assert!(Game::new().from_standard_start());
+        assert!(!Game::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap().from_standard_start());
+    }
+
+    #[test]
     fn pgn_round_trip() {
         let mut g = Game::new();
         for u in ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"] {
@@ -517,6 +591,9 @@ mod tests {
         // comments, variations and annotations are skipped
         let h = Game::from_pgn("[Event \"x\"]\n\n1. e4 {best} e5 (1... c5 2. Nf3) 2. Nf3! $1 Nc6 1/2-1/2").unwrap();
         assert_eq!(h.moves.len(), 4);
+        let h = Game::from_pgn("1. e4 ; this is a comment\ne5 2. Nf3").unwrap();
+        assert_eq!(h.moves.len(), 3);
+        assert!(Game::from_pgn("1... e5").is_err()); // Black cannot move first here
         assert!(Game::from_pgn("hello").is_err());
     }
 

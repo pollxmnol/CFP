@@ -151,9 +151,9 @@ pub fn run(root: &str, args: &[String]) {
                 pump(60);
             }
             "new" => {
-                let (b, s) = arg.split_once(',').unwrap_or(("-1", "0"));
-                let (b, s): (i32, i32) = (b.parse().unwrap(), s.parse().unwrap());
-                with_app(|a| a.start_game(b, s));
+                let v: Vec<i32> = arg.split(',').map(|x| x.parse().unwrap_or(0)).collect();
+                let (b, s, t) = (*v.first().unwrap_or(&-1), *v.get(1).unwrap_or(&0), *v.get(2).unwrap_or(&0));
+                with_app(|a| a.start_game(b, s, t, false));
                 flipped.set(with_app(|a| a.flipped).unwrap_or(false));
             }
             "opennew" => ui.set_new_open(true),
@@ -199,6 +199,16 @@ pub fn run(root: &str, args: &[String]) {
             }
             "archopen" => {
                 with_app(|a| a.arch_open(arg.parse().unwrap_or(0)));
+            }
+            "dlsf" => {
+                with_app(|a| a.download_engine());
+            }
+            "anim" => {
+                with_app(|a| a.st.anim = arg.to_string());
+            }
+            "clock" => {
+                let s = with_app(|a| a.clock.as_ref().map(|c| (c.w, c.b)).unwrap_or((0, 0))).unwrap();
+                println!("CLOCK: {:?}", s);
             }
             "ccfake" => {
                 with_app(|a| a.cc_fake());

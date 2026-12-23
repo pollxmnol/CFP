@@ -2,9 +2,10 @@
 // Scores become win percentages (Lichess curve); a move is judged by how many
 // win-% points it gives away compared with the engine's best move.
 
+use shakmaty::fen::Fen;
 use shakmaty::san::SanPlus;
 use shakmaty::uci::UciMove;
-use shakmaty::{Chess, Color, Position, Role};
+use shakmaty::{Chess, Color, EnPassantMode, Position, Role};
 
 use crate::game::parse_fen;
 
@@ -15,6 +16,7 @@ pub enum Grade {
     Best,
     Excellent,
     Good,
+    Tricky,
     Book,
     Forced,
     Inaccuracy,
@@ -25,8 +27,8 @@ pub enum Grade {
 }
 
 impl Grade {
-    pub const ORDER: [Grade; 12] = [
-        Grade::Brilliant, Grade::Great, Grade::Best, Grade::Excellent, Grade::Good, Grade::Book,
+    pub const ORDER: [Grade; 13] = [
+        Grade::Brilliant, Grade::Great, Grade::Best, Grade::Excellent, Grade::Good, Grade::Tricky, Grade::Book,
         Grade::Forced, Grade::Inaccuracy, Grade::Mistake, Grade::Miss, Grade::Blunder, Grade::MissedWin,
     ];
     pub fn key(self) -> &'static str {
@@ -36,6 +38,7 @@ impl Grade {
             Grade::Best => "best",
             Grade::Excellent => "excellent",
             Grade::Good => "good",
+            Grade::Tricky => "tricky",
             Grade::Book => "book",
             Grade::Forced => "forced",
             Grade::Inaccuracy => "inaccuracy",
@@ -55,6 +58,7 @@ impl Grade {
             Grade::Best => 0x81b64c,
             Grade::Excellent => 0x81b64c,
             Grade::Good => 0x77925f,
+            Grade::Tricky => 0x7b61f9,
             Grade::Book => 0xd5a47c,
             Grade::Forced => 0x95af8a,
             Grade::Inaccuracy => 0xf8c631,
@@ -85,12 +89,15 @@ pub struct Cfg {
     pub missed_win_before: f64,
     pub missed_win_after: f64,
     pub missed_win_drop: f64,
+    pub tricky_reply_gap: f64,
+    pub tricky_min_after: f64,
 }
 
 pub const CFG: Cfg = Cfg {
     best_eps: 0.4, excellent: 2.0, good: 5.0, inaccuracy: 10.0, mistake: 20.0, great_gap: 12.0,
     brilliant_min_after: 45.0, brilliant_max_alt: 90.0, min_sacrifice: 2, miss_prev: 10.0, miss_min: 6.0,
     missed_win_before: 80.0, missed_win_after: 62.0, missed_win_drop: 12.0,
+    tricky_reply_gap: 8.0, tricky_min_after: 25.0,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -239,6 +246,112 @@ pub struct Graded {
     pub best_san: String,
 }
 
+fn value(r: Role) -> i32 {
+    match r {
+        Role::Pawn => 1,
+        Role::Knight | Role::Bishop => 3,
+        Role::Rook => 5,
+        Role::Queen => 9,
+        Role::King => 100,
+    }
+}
+
+/// What the side to move wins by capturing on `sq` (static exchange).
+fn see(pos: &Chess, sq: shakmaty::Square) -> i32 {
+    let cheapest = pos
+        .legal_moves()
+        .into_iter()
+        .filter(|m| m.to() == sq && m.is_capture())
+        .min_by_key(|m| value(m.role()));
+    match cheapest {
+        Some(m) => {
+            let taken = m.capture().map(value).unwrap_or(0);
+            let mut p = pos.clone();
+            p.play_unchecked(&m);
+            (taken - see(&p, sq)).max(0)
+        }
+        None => 0,
+    }
+}
+
+/// Attacks two targets worth winning from `sq`.
+fn forks(pos: &Chess, sq: shakmaty::Square, me: Color) -> bool {
+    let board = pos.board();
+    let moved = match board.role_at(sq) {
+        Some(r) => r,
+        None => return false,
+    };
+    (board.attacks_from(sq) & board.by_color(!me))
+        .into_iter()
+        .filter(|&t| match board.role_at(t) {
+            Some(Role::King) => true,
+            Some(r) => value(r) > value(moved) || (r != Role::Pawn && board.attacks_to(t, !me, board.occupied()).is_empty()),
+            None => false,
+        })
+        .count()
+        >= 2
+}
+
+/// Can the side to move mate, win material or make a safe fork right now?
+fn has_threat(pos: &Chess) -> bool {
+    pos.legal_moves().iter().any(|m| {
+        let mut p = pos.clone();
+        p.play_unchecked(m);
+        if p.is_checkmate() {
+            return true;
+        }
+        let lost = see(&p, m.to());
+        if m.capture().map(value).unwrap_or(0) - lost >= CFG.min_sacrifice {
+            return true;
+        }
+        lost == 0 && forks(&p, m.to(), pos.turn())
+    })
+}
+
+/// Sacrifice, fork, or a threat left on the board after the move.
+fn sets_problem(before: &Chess, m: &shakmaty::Move) -> bool {
+    let mut after = before.clone();
+    after.play_unchecked(m);
+    let me = before.turn();
+    let to = m.to();
+    // sacrifice: the piece can be taken and more is given than was won
+    let taken = m.capture().map(value).unwrap_or(0);
+    if see(&after, to) - taken >= CFG.min_sacrifice || forks(&after, to, me) {
+        return true;
+    }
+    // threat: what could we do if it were our turn again?
+    if after.is_check() {
+        return false;
+    }
+    let fen = Fen::from_position(after, EnPassantMode::Legal).to_string();
+    let mut f: Vec<&str> = fen.split(' ').collect();
+    f[1] = if me == Color::White { "w" } else { "b" };
+    f[3] = "-";
+    parse_fen(&f.join(" ")).map(|p| has_threat(&p)).unwrap_or(false)
+}
+
+/// "Tricky": not the best move, but it sets a problem with one good answer.
+fn is_tricky(c: &Ctx) -> bool {
+    let ev_a = match c.ev_a {
+        Some(e) if e.terminal.is_none() && e.lines.len() >= 2 => e,
+        _ => return false,
+    };
+    if c.is_recapture || line_win(&ev_a.lines[0]) - line_win(&ev_a.lines[1]) < CFG.tricky_reply_gap {
+        return false;
+    }
+    let before = match parse_fen(c.before_fen) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let m = match c.uci.parse::<UciMove>().ok().and_then(|u| u.to_move(&before).ok()) {
+        Some(m) => m,
+        None => return false,
+    };
+    // simply taking the moved piece is too easy to find
+    let obvious = ev_a.lines[0].pv.first().map(|r| r.len() >= 4 && r[2..4] == m.to().to_string()).unwrap_or(false);
+    !obvious && sets_problem(&before, &m)
+}
+
 pub fn classify(c: &Ctx) -> Option<Graded> {
     if c.is_book {
         return Some(Graded { grade: Grade::Book, loss: 0.0, best_san: String::new() });
@@ -268,6 +381,8 @@ pub fn classify(c: &Ctx) -> Option<Graded> {
         Grade::Miss
     } else if loss <= cf.excellent {
         Grade::Excellent
+    } else if loss <= cf.inaccuracy && w_played >= cf.tricky_min_after && is_tricky(c) {
+        Grade::Tricky
     } else if loss <= cf.good {
         Grade::Good
     } else if loss <= cf.inaccuracy {
@@ -351,6 +466,26 @@ pub fn summarize(moves: &[(bool, Option<(Grade, f64)>)]) -> Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_queen_move_keeping_a_fork_threat_is_a_problem() {
+        // Qd1-f3 while Nf7 (hitting queen and rook) stays on the board
+        let p = parse_fen("rnbq1k1r/pp2b1p1/2p1pnBp/4N3/3P4/2P5/PP3PPP/R1BQK2R w KQ - 0 1").unwrap();
+        let m = "d1f3".parse::<UciMove>().unwrap().to_move(&p).unwrap();
+        assert!(sets_problem(&p, &m));
+    }
+
+    #[test]
+    fn tricky_needs_a_threat_and_one_good_reply() {
+        let fen = "r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1"; // Nc7+ forks king and rook
+        let b = ev(true, 20, &[(60, &["e1e2"]), (0, &["b5c7"])]);
+        let grade = |replies: &[(i32, &[&str])]| {
+            let a = ev(false, 20, replies);
+            classify(&Ctx { white: true, uci: "b5c7", before_fen: fen, is_book: false, legal_before: 12, ev_b: Some(&b), ev_a: Some(&a), prev_loss: None, is_recapture: false }).unwrap().grade
+        };
+        assert_eq!(grade(&[(0, &["e8d7"]), (-300, &["e8e7"])]), Grade::Tricky);
+        assert_ne!(grade(&[(0, &["e8d7"]), (-10, &["e8e7"])]), Grade::Tricky);
+    }
 
     fn ev(white_to_move: bool, depth: i32, lines: &[(i32, &[&str])]) -> Ev {
         Ev {

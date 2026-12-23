@@ -102,7 +102,7 @@ impl App {
                 before_fen: self.game.fen_at(i),
                 after_fen: self.game.fen_at(i + 1),
                 legal_before: self.game.legal_count_at(i),
-                is_book: self.book.node_for(&sans[..=i]).is_some(),
+                is_book: self.game.from_standard_start() && self.book.node_for(&sans[..=i]).is_some(),
                 capture: m.capture,
                 to: m.to,
             })
@@ -208,7 +208,7 @@ impl App {
                 let flagged: Vec<usize> = grades
                     .iter()
                     .enumerate()
-                    .filter(|(_, g)| matches!(g.as_ref().map(|x| x.grade), Some(Grade::Blunder | Grade::Mistake | Grade::Miss | Grade::MissedWin | Grade::Brilliant | Grade::Great)))
+                    .filter(|(_, g)| matches!(g.as_ref().map(|x| x.grade), Some(Grade::Blunder | Grade::Mistake | Grade::Miss | Grade::MissedWin | Grade::Brilliant | Grade::Great | Grade::Tricky)))
                     .map(|(i, _)| i)
                     .take(12)
                     .collect();
@@ -251,7 +251,6 @@ impl App {
 
     pub fn review_finished(&mut self, gid: u64, kind: u8, cancelled: bool, eng_err: bool, grades: Vec<Option<Graded>>) {
         if gid != self.game_id {
-            self.review_busy = false;
             return;
         }
         self.review_busy = false;
@@ -267,16 +266,14 @@ impl App {
             self.has_report = true;
             self.rep_open.clear();
             for (i, g) in Grade::ORDER.iter().enumerate() {
-                if g.bad() || matches!(g, Grade::Brilliant | Grade::Great) {
+                if g.bad() || matches!(g, Grade::Brilliant | Grade::Great | Grade::Tricky) {
                     self.rep_open.insert(i);
                 }
             }
             self.tab = 2;
             let m = self.x("review-done");
             self.toast(m);
-            if self.cc_current.is_some() {
-                self.save_to_archive(kind);
-            }
+            self.save_to_archive(kind);
         }
         self.restart_search();
         self.refresh();
@@ -337,7 +334,7 @@ impl App {
         ui.set_graph_marker(if n == 0 { 0.0 } else { self.game.view as f32 / n as f32 });
 
         // summary table (one row per grade, like a game-review card)
-        let order = [Grade::Brilliant, Grade::Great, Grade::Best, Grade::Excellent, Grade::Good, Grade::Book, Grade::Forced, Grade::Inaccuracy, Grade::Mistake, Grade::Miss, Grade::MissedWin, Grade::Blunder];
+        let order = [Grade::Brilliant, Grade::Great, Grade::Best, Grade::Excellent, Grade::Good, Grade::Tricky, Grade::Book, Grade::Forced, Grade::Inaccuracy, Grade::Mistake, Grade::Miss, Grade::MissedWin, Grade::Blunder];
         let (tw, tb) = (sum.w.counts.values().sum::<u32>().max(1) as f32, sum.b.counts.values().sum::<u32>().max(1) as f32);
         let mut grows = vec![];
         for g in order {
@@ -360,7 +357,7 @@ impl App {
         // list of moves: the chosen grade, or the key moments
         let root_white = self.root_white();
         let start_no = parse_fen(&self.game.fen_at(0)).map(|p| shakmaty::Position::fullmoves(&p).get()).unwrap_or(1) as usize;
-        let key = |g: Grade| matches!(g, Grade::Brilliant | Grade::Great | Grade::Inaccuracy | Grade::Mistake | Grade::Miss | Grade::Blunder | Grade::MissedWin);
+        let key = |g: Grade| matches!(g, Grade::Brilliant | Grade::Great | Grade::Tricky | Grade::Inaccuracy | Grade::Mistake | Grade::Miss | Grade::Blunder | Grade::MissedWin);
         let mut rows: Vec<Row> = vec![];
         for i in 0..n {
             let gr = match self.grade_at(i) {
@@ -416,10 +413,51 @@ impl App {
     }
 
     // ---------------------------------------------------------- archive
+    /// Describes a game played or loaded on this computer (not from Chess.com).
+    /// `prev` is its archive entry when it was re-opened from the archive.
+    fn local_entry(&self, prev: Option<Value>) -> Value {
+        let mut g = match prev {
+            Some(g) => g,
+            None => {
+                let (white, black, my_color, me) = match self.mode {
+                    Mode::Bot(bi, h) => {
+                        let bot = self.bots[bi].name.clone();
+                        let you = "You".to_string();
+                        if h == Color::White { (you, bot, "white", Some(h)) } else { (bot, you, "black", Some(h)) }
+                    }
+                    Mode::Free => ("White".to_string(), "Black".to_string(), "white", None),
+                };
+                let result = match (me, self.game.end()) {
+                    (Some(me), Some(End::Checkmate(w) | End::Resign(w) | End::Timeout(w))) => if w == me { "win" } else { "loss" },
+                    (Some(_), Some(_)) => "draw",
+                    _ => "",
+                };
+                let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let opening = (0..=self.game.moves.len())
+                    .rev()
+                    .find_map(|i| self.openings.get(&fen_key(&self.game.fen_at(i))).cloned())
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "source": "local", "player": "local", "white": white, "black": black, "myColor": my_color,
+                    "result": result, "date": crate::chesscom::fmt_date(secs),
+                    "timeClass": if me.is_some() { "bot" } else { "local" }, "opening": opening,
+                })
+            }
+        };
+        // same names, start position and moves = same game: a new review replaces the old one
+        let mut key = format!("{}|{}|{}", jstr(&g, "white"), jstr(&g, "black"), self.game.fen_at(0));
+        for m in &self.game.moves {
+            key.push('|');
+            key.push_str(&m.uci);
+        }
+        g["uuid"] = Value::String(archive::local_id(&key));
+        g
+    }
+
     pub fn save_to_archive(&mut self, kind: u8) {
         let g = match self.cc_current.clone() {
-            Some(g) => g,
-            None => return,
+            Some(g) if jstr(&g, "source") != "local" => g,
+            other => self.local_entry(other),
         };
         let sum = self.summary();
         let counts = |s: &review::SideSum| -> Value {
@@ -446,11 +484,13 @@ impl App {
             .collect();
         let wn = pname(g.get("white").unwrap_or(&Value::Null));
         let bn = pname(g.get("black").unwrap_or(&Value::Null));
-        let player = if !self.cc.user.is_empty() { self.cc.user.clone() } else { wn.clone() };
+        // an entry re-opened from the archive keeps its owner
+        let saved = jstr(&g, "player");
+        let player = if !saved.is_empty() { saved } else if !self.cc.user.is_empty() { self.cc.user.clone() } else { wn.clone() };
         let my_color = { let c = jstr(&g, "myColor"); if c.is_empty() { "white".to_string() } else { c } };
         let result = { let r = jstr(&g, "myResult"); if r.is_empty() { jstr(&g, "result") } else { r } };
         let payload = json!({
-            "uuid": jstr(&g, "uuid"), "url": jstr(&g, "url"), "player": player.to_lowercase(),
+            "source": jstr(&g, "source"), "uuid": jstr(&g, "uuid"), "url": jstr(&g, "url"), "player": player.to_lowercase(),
             "white": wn, "black": bn,
             "whiteRating": prating(&g, "white", "whiteRating"), "blackRating": prating(&g, "black", "blackRating"),
             "myColor": my_color,
@@ -458,13 +498,11 @@ impl App {
             "date": jstr(&g, "date"), "timeClass": jstr(&g, "timeClass"), "timeControl": jstr(&g, "timeControl"),
             "opening": jstr(&g, "opening"), "eco": jstr(&g, "eco"),
             "pgn": self.game.pgn(&wn, &bn),
-            "review": { "kind": if kind == 1 { "deep" } else { "quick" }, "wAcc": sum.w.acc.unwrap_or(0.0), "bAcc": sum.b.acc.unwrap_or(0.0),
+            "review": { "kind": if kind == 1 { "deep" } else { "quick" }, "wAcc": sum.w.acc, "bAcc": sum.b.acc,
                         "counts": { "w": counts(&sum.w), "b": counts(&sum.b) }, "moves": moves }
         });
-        if archive::save(payload).is_ok() {
-            let m = self.x("archived");
-            self.toast(m);
-        }
+        let m = if archive::save(payload).is_ok() { self.x("archived") } else { self.x("archive-failed") };
+        self.toast(m);
     }
 
     pub fn load_archive(&mut self) {
@@ -488,9 +526,10 @@ impl App {
         for (i, g) in self.arch_items.iter().enumerate() {
             let title = format!("{}  vs  {}", jstr(g, "white"), jstr(g, "black"));
             let rv = g.get("review");
-            let acc = |k: &str| rv.and_then(|r| r.get(k)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            // no accuracy when every move was from the book or forced
+            let acc = |k: &str| rv.and_then(|r| r.get(k)).and_then(|x| x.as_f64()).map(|a| format!("{:.0}", a)).unwrap_or_else(|| "—".to_string());
             let sub = format!("{} · {} {} · {}", jstr(g, "date"), jstr(g, "timeClass"), jstr(g, "timeControl"), jstr(g, "opening"));
-            let mut r = row(i as i32, 0, &title, &sub, &format!("{:.0} · {:.0}", acc("wAcc"), acc("bAcc")));
+            let mut r = row(i as i32, 0, &title, &sub, &format!("{} · {}", acc("wAcc"), acc("bAcc")));
             r.h = 72.0;
             r.btn1 = self.x("open").into();
             r.btn2 = self.x("delete").into();
@@ -644,6 +683,7 @@ impl App {
                     self.cc.card = parts.join("  ·  ");
                 }
                 Err(e) => {
+                    logf(&format!("Chess.com profile request failed: {}", e.message()));
                     self.cc.status = (if e.code() == "not_found" { self.x("cc-notfound") } else { self.x("cc-error") }).to_string();
                     self.refresh();
                     return;
@@ -662,6 +702,7 @@ impl App {
                 self.cc.status = format!("{} {}", self.cc.games.len(), self.x("cc-games"));
             }
             Err(e) => {
+                logf(&format!("Chess.com games request failed: {}", e.message()));
                 self.cc.status = (if e.code() == "not_found" { self.x("cc-notfound") } else { self.x("cc-error") }).to_string();
             }
         }
@@ -805,6 +846,7 @@ impl App {
         let v = match r {
             Ok(v) => v,
             Err(e) => {
+                logf(&format!("Chess.com live request failed: {}", e.message()));
                 self.live.card = (if e.code() == "not_found" { self.x("cc-notfound") } else { self.x("cc-error") }).to_string();
                 if e.code() == "not_found" {
                     self.live.stop.store(true, Ordering::Relaxed);
@@ -925,7 +967,7 @@ impl App {
         ui.set_exp_line(if sans.is_empty() { self.x("explorer-start").to_string() } else { sans.join(" ") }.into());
         self.exp_moves.clear();
         let mut rows = vec![];
-        if let Some(n) = self.book.node_for(&sans) {
+        if let Some(n) = self.book.node_for(&sans).filter(|_| self.game.from_standard_start()) {
             let total = self.book.nodes[n].count.max(1) as f64;
             let mut ch: Vec<(&String, usize)> = self.book.nodes[n].children.iter().map(|(k, v)| (k, *v)).collect();
             ch.sort_by(|a, b| self.book.nodes[b.1].count.cmp(&self.book.nodes[a.1].count).then(a.0.cmp(b.0)));
@@ -1070,6 +1112,9 @@ impl App {
         ui.set_sound_pack(nm(&self.pk_sounds, &self.st.sound_pack).into());
         ui.set_board_pack(nm(&self.pk_boards, &self.st.board_pack).into());
         ui.set_device_text(self.device_text.clone().into());
+        ui.set_anim_pack(self.cur_anim().name.into());
+        ui.set_st_volume(format!("{}%", self.st.volume).into());
+        ui.set_dl_text(self.dl_text.clone().into());
         let cur = if self.st.engine_path.is_empty() { String::new() } else { self.st.engine_path.clone() };
         let mut rows = vec![];
         for (i, p) in engine::find_engines().iter().enumerate() {

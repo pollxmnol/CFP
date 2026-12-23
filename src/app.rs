@@ -11,7 +11,7 @@ use serde_json::Value;
 use shakmaty::{Color, Role};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
-use crate::engine::{self, engine, Info, SearchOpts};
+use crate::engine::{engine, Info, SearchOpts};
 use crate::game::*;
 use crate::i18n::{self, s, t, Lang};
 use crate::review::{self, Ctx, Ev, Graded, Grade, LineEv, Term};
@@ -95,6 +95,9 @@ pub struct Settings {
     pub board_pack: String,
     pub cc_user: String,
     pub cc_kind: i32,
+    pub anim: String,
+    pub mate_fx: String,
+    pub volume: i32,
 }
 
 impl Default for Settings {
@@ -104,6 +107,7 @@ impl Default for Settings {
             depth: 22, multipv: 3, threads: 0, hash: 128, syzygy: String::new(), tier: String::new(),
             engine_path: String::new(), piece_pack: "default".into(), sound_pack: "default".into(),
             board_pack: "default".into(), cc_user: String::new(), cc_kind: 0,
+            anim: "default".into(), mate_fx: "video".into(), volume: 100,
         }
     }
 }
@@ -274,7 +278,6 @@ pub struct App {
     pub review_kind: u8,
     pub has_report: bool,
     pub rep_open: HashSet<usize>,
-    pub rep_ids: Vec<i32>,
     // lists
     pub open_side: usize,
     pub trap_side: usize,
@@ -293,8 +296,19 @@ pub struct App {
     pub live_grades: HashMap<String, Graded>,
     pub keys: Vec<String>,
     pub keys_sig: String,
-    pub last_bar: (f32, String),
+    // Retained for compatibility with App initialization in main.rs.
+    // refresh() deliberately does not reuse this value across positions.
+    #[allow(dead_code)]
+pub last_bar: (f32, String),
     pub rep_filter: Option<usize>,
+    pub anims: Vec<crate::anims::Anim>,
+    pub anim_active: Option<crate::anims::ActiveAnim>,
+    pub anim_timer: slint::Timer,
+    pub suppress_anim: bool,
+    pub clock: Option<crate::clock::Clock>,
+    pub auto_flip: bool,
+    pub dl_text: String,
+    pub dl_busy: bool,
     pub end_phase: u8,
     pub fx_timer: slint::Timer,
 }
@@ -356,6 +370,19 @@ pub fn bar_from_cache(fen: &str) -> Option<(f32, String)> {
     let (txt, f, _) = fmt_bar(l.cp, l.mate, ev.white_to_move);
     let label = if l.mate.is_some() { txt } else { format!("{:+.1}", l.cp.unwrap_or(0) as f32 * if ev.white_to_move { 1.0 } else { -1.0 } / 100.0) };
     Some((f, label))
+}
+
+/// Analysis lines of an already evaluated position (shown until fresh ones arrive).
+pub fn lines_from_cache(fen: &str) -> Vec<Info> {
+    match get_ev(fen) {
+        Some(ev) if ev.terminal.is_none() => ev
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| Info { depth: ev.depth, multipv: (i + 1) as _, cp: l.cp, mate: l.mate, pv: l.pv.clone(), ..Default::default() })
+            .collect(),
+        _ => vec![],
+    }
 }
 
 pub fn satisfied(fen: &str, depth: i32, movetime: i32) -> bool {
@@ -526,10 +553,13 @@ impl App {
     }
 
     /// The displayed move still needs a grade: describe the work for the engine thread.
-    pub fn live_task(&self) -> Option<LiveTask> {
+    pub fn live_task(&mut self) -> Option<LiveTask> {
         if !self.st.icons || !self.engine_present || self.engine_failed || self.review_busy {
             return None;
         }
+        // A move may replace the abandoned continuation after navigating backward.
+        // Rebuild position/move keys before checking whether the displayed move is graded.
+        self.ensure_keys();
         let v = self.game.view;
         if v == 0 || v > self.game.moves.len() {
             return None;
@@ -546,7 +576,7 @@ impl App {
             uci: m.uci.clone(),
             after_fen: self.game.fen_at(i + 1),
             legal_before: self.game.legal_count_at(i),
-            is_book: self.book.node_for(&sans).is_some(),
+            is_book: self.game.from_standard_start() && self.book.node_for(&sans).is_some(),
             capture: m.capture,
             to: m.to,
             before_fen: before,
@@ -590,13 +620,34 @@ impl App {
         };
         let tr = self.tr();
         let editing = self.tab == 9;
-        let board = if editing { self.ed.grid } else { self.game.board() };
+        let mut board = if editing { self.ed.grid } else { self.game.board() };
+        if let Some(an) = &self.anim_active {
+            for sq in &an.hide {
+                board[*sq as usize] = -1;
+            }
+        }
         let targets = if editing { vec![] } else { self.targets() };
         let last = if editing { None } else { self.game.last_move() };
         let check = if editing { None } else { self.game.king_in_check() };
         let dragging = self.drag_from;
 
         let mut cells = Vec::with_capacity(64);
+        let shown = if !editing && self.st.icons && self.game.view > 0 { self.grade_at(self.game.view - 1).map(|g| g.grade) } else { None };
+        // these grades keep the normal last-move colour
+        let special = shown.filter(|g| !matches!(g, Grade::Best | Grade::Excellent | Grade::Good | Grade::Inaccuracy | Grade::Book | Grade::Mistake | Grade::Forced));
+        let tint = special.map(|g| {
+            let c = g.color();
+            slint::Color::from_argb_u8(150, (c >> 16) as u8, (c >> 8) as u8, c as u8)
+        });
+        ui.set_move_fx_on(special.is_some());
+        if let Some(g) = special {
+            ui.set_move_fx_kind(Grade::ORDER.iter().position(|x| *x == g).unwrap_or(0) as i32);
+            ui.set_move_fx_seq((self.game_id as i32).wrapping_mul(1000).wrapping_add(self.game.view as i32));
+            ui.set_move_fx_tone(tint.unwrap_or_default().with_alpha(1.0));
+        }
+        ui.set_mate_video(self.st.mate_fx != "classic");
+        ui.set_mate_fx_label(self.x("mate-fx").into());
+        ui.set_mate_fx_name(if self.st.mate_fx == "classic" { self.x("fx-classic") } else { "Chess.com" }.into());
         for v in 0..64usize {
             let sq = self.v2sq(v);
             let (file, rank) = (sq % 8, sq / 8);
@@ -610,6 +661,8 @@ impl App {
                 capture: is_target && board[sq as usize] >= 0,
                 check: check == Some(sq),
                 ghost: dragging == Some(sq),
+                tinted: tint.is_some(),
+                tint: tint.unwrap_or_default(),
                 file_label: if v / 8 == 7 { SharedString::from(((b'a' + file) as char).to_string()) } else { SharedString::new() },
                 rank_label: if v % 8 == 0 { SharedString::from((rank + 1).to_string()) } else { SharedString::new() },
             });
@@ -713,10 +766,14 @@ impl App {
                 let sq_cell = |c: Color| self.game.king_sq(c).map(|s| self.sq2v(s) as i32).unwrap_or(-1);
                 let pc = |c: Color| if c == Color::White { 5 } else { 11 };
                 match end {
-                    End::Checkmate(w) | End::Resign(w) => {
+                    End::Checkmate(w) | End::Resign(w) | End::Timeout(w) => {
                         let l = !w;
                         let lose_kind = if matches!(end, End::Checkmate(_)) { 1 } else { 2 };
-                        let lose_txt = if lose_kind == 1 { self.x("fx-mate") } else { self.x("fx-resign") };
+                        let lose_txt = match end {
+                            End::Checkmate(_) => self.x("fx-mate"),
+                            End::Timeout(_) => self.x("fx-time"),
+                            _ => self.x("fx-resign"),
+                        };
                         fx = (sq_cell(w), 0, self.x("fx-winner").to_string(), pc(w), sq_cell(l), lose_kind, lose_txt.to_string(), pc(l));
                     }
                     _ => {
@@ -760,7 +817,8 @@ impl App {
         ui.set_thinking(self.thinking || self.review_busy);
 
         let plies = self.game.moves.len();
-        ui.set_can_undo(plies > 0 && !self.review_busy);
+        ui.set_can_undo(plies > 0 && self.game.at_head() && !self.review_busy && self.clock.is_none());
+        self.set_clock_labels(&ui);
         ui.set_can_resign(live && plies > 0 && self.game.at_head());
         ui.set_analysis_on(self.st.analysis);
         ui.set_arrows_on(self.st.arrows);
@@ -777,16 +835,32 @@ impl App {
         let prof = self.profile();
         let mut ui_lines = vec![];
         let mut arrows: Vec<Arrow> = vec![];
-        let (mut frac, mut etext) = (self.last_bar.0, self.last_bar.1.clone());
+        let disp: Vec<Info> = if self.lines_fen == cur_fen && !self.lines.is_empty() { self.lines.clone() } else { lines_from_cache(&cur_fen) };
+        // Never carry an evaluation over from a different position.
+        // A cached or live score for the current FEN will replace this neutral state below.
+        let (mut frac, mut etext) = (0.5, "—".to_string());
         let mut have_bar = false;
         let mut info_txt = String::new();
-        if let Some(End::Checkmate(w)) = self.game.end() {
-            frac = if w == Color::White { 1.0 } else { 0.0 };
-            etext = if w == Color::White { "1-0".into() } else { "0-1".into() };
-            have_bar = true;
-        } else if self.lines_fen == cur_fen && !self.lines.is_empty() {
+        match self.game.terminal_at(self.game.view) {
+            1 => {
+                // terminal_at() returns 1 for checkmate; the side to move is the loser.
+                let winner = match self.game.turn() {
+                    Color::White => Color::Black,
+                    Color::Black => Color::White,
+                };
+                frac = if winner == Color::White { 1.0 } else { 0.0 };
+                etext = if winner == Color::White { "1-0".into() } else { "0-1".into() };
+                have_bar = true;
+            }
+            2 => {
+                // Stalemate or insufficient material is a draw.
+                frac = 0.5;
+                etext = "½".into();
+                have_bar = true;
+            }
+            _ if !disp.is_empty() => {
             let turn = self.game.turn();
-            for (i, info) in self.lines.iter().enumerate() {
+            for (i, info) in disp.iter().enumerate() {
                 if info.pv.is_empty() {
                     continue;
                 }
@@ -809,29 +883,29 @@ impl App {
                 if ui_lines.len() < prof.show.max(1) {
                     let san = pv_to_san(&cur_fen, &info.pv, 9).join(" ");
                     ui_lines.push(Line { score: txt.into(), pv: san.into(), tone });
-                    if self.st.arrows && self.st.analysis && self.tab != 9 {
+                    if self.st.arrows && self.st.analysis && self.tab != 9 && !self.game_over_at_head() {
                         if let Some(a) = arrow_path(self, &info.pv[0], i) {
                             arrows.push(a);
                         }
                     }
                 }
             }
+            }
+            _ => {}
         }
         if !have_bar {
             if let Some((f, t)) = bar_from_cache(&cur_fen) {
                 frac = f;
                 etext = t;
-                have_bar = true;
-            } else if let Some(End::Stalemate | End::Insufficient | End::FiftyMove | End::Repetition) = self.game.end() {
-                frac = 0.5;
-                etext = "½".into();
-                have_bar = true;
             }
         }
-        if have_bar {
-            self.last_bar = (frac, etext.clone());
+        // purple arrow on the displayed move when it is tricky
+        let v = self.game.view;
+        if self.st.arrows && self.tab != 9 && v > 0 && self.grade_at(v - 1).map(|g| g.grade == review::Grade::Tricky).unwrap_or(false) {
+            if let Some(a) = arrow_path(self, &self.game.moves[v - 1].uci, TRICKY_ARROW) {
+                arrows.push(a);
+            }
         }
-
         ui.set_lines(ModelRc::new(VecModel::from(ui_lines)));
         ui.set_arrows(ModelRc::new(VecModel::from(arrows)));
         ui.set_eval_frac(frac);
@@ -869,10 +943,11 @@ impl App {
         match end {
             End::Checkmate(w) => ((if w == Color::White { tr.mate_white } else { tr.mate_black }).to_string(), win_tone(w)),
             End::Resign(w) => ((if w == Color::White { tr.resigned_white } else { tr.resigned_black }).to_string(), win_tone(w)),
+            End::Timeout(w) => ((if w == Color::White { self.x("time-white-wins") } else { self.x("time-black-wins") }).to_string(), win_tone(w)),
             End::Stalemate => (tr.stalemate.to_string(), 0),
             End::Insufficient => (tr.insufficient.to_string(), 0),
-            End::FiftyMove => (tr.fifty.to_string(), 0),
-            End::Repetition => (tr.repetition.to_string(), 0),
+            End::SeventyFiveMove => (tr.fifty.to_string(), 0),
+            End::Fivefold => (tr.repetition.to_string(), 0),
         }
     }
 
@@ -921,7 +996,7 @@ impl App {
         set!(set_threads_s, "threads-s"); set!(set_hash_s, "hash-s"); set!(set_auto_review, "auto-review");
         set!(set_accuracy, "accuracy"); set!(set_all_players, "all-players"); set!(set_search_ph, "search-ph");
         set!(set_user_ph, "user-ph"); set!(set_mode_auto, "mode-auto"); set!(set_mode_quick, "mode-quick");
-        set!(set_game_rating, "game-rating"); set!(set_mode_balanced, "mode-balanced"); set!(set_mode_deep, "mode-deep"); set!(set_mode_custom, "mode-custom");
+        set!(set_game_rating, "game-rating"); set!(set_volume, "volume"); set!(set_anims_s, "anims-s"); set!(set_dl_engine, "dl-engine"); set!(set_time_s, "time-s"); set!(set_auto_flip, "auto-flip"); set!(set_mode_balanced, "mode-balanced"); set!(set_mode_deep, "mode-deep"); set!(set_mode_custom, "mode-custom");
     }
 
     pub fn toast(&mut self, msg: &str) {
@@ -943,7 +1018,10 @@ impl App {
         let mut v = vec![];
         for c in ['w', 'b'] {
             for p in ['p', 'n', 'b', 'r', 'q', 'k'] {
-                v.push(Image::load_from_path(&dir.join(format!("{}{}.svg", c, p))).unwrap_or_default());
+                // a pack may hold PNG or SVG pieces
+                let png = dir.join(format!("{}{}.png", c, p));
+                let file = if png.exists() { png } else { dir.join(format!("{}{}.svg", c, p)) };
+                v.push(Image::load_from_path(&file).unwrap_or_default());
             }
         }
         self.piece_imgs = v.clone();
@@ -953,7 +1031,7 @@ impl App {
     }
 
     pub fn apply_sounds(&mut self) {
-        platform::set_sounds(packs::sounds(&self.root, &self.st.sound_pack));
+        platform::set_sounds(packs::sounds(&self.root, &self.st.sound_pack), self.st.volume);
     }
 
     pub fn apply_board(&mut self) {
@@ -972,6 +1050,16 @@ impl App {
     }
 
     pub fn pack_step(&mut self, kind: i32, d: i32) {
+        if kind == 3 {
+            if !self.anims.is_empty() {
+                let i = self.anims.iter().position(|a| a.id == self.st.anim).unwrap_or(0) as i32;
+                let n = self.anims.len() as i32;
+                self.st.anim = self.anims[(i + d).rem_euclid(n) as usize].id.clone();
+                self.save_settings();
+                self.refresh();
+            }
+            return;
+        }
         let (list, cur) = match kind {
             0 => (&self.pk_pieces, self.st.piece_pack.clone()),
             1 => (&self.pk_sounds, self.st.sound_pack.clone()),
@@ -1026,6 +1114,7 @@ impl App {
         let gen = self.gen;
         let cancel = self.cancel.clone();
         let fen = self.game.fen();
+        let position = self.game.uci_position();
         let prof = self.profile();
         let bot_turn = match self.mode {
             Mode::Bot(_, h) => self.game.at_head() && self.game.turn() != h,
@@ -1051,17 +1140,21 @@ impl App {
                 _ => return,
             };
             self.thinking = true;
+            let bot_ms = self.clock.as_ref().map(|c| c.get(self.game.turn() == Color::White));
             std::thread::spawn(move || {
                 let opts = SearchOpts {
                     depth: 0,
-                    movetime: 300 + bot.level * 160,
+                    movetime: {
+                        let mt = (300 + bot.level * 160) as i64;
+                        bot_ms.map(|ms| mt.min((ms / 25).max(60))).unwrap_or(mt) as i32
+                    },
                     multipv: 1,
                     threads: prof.threads.clamp(1, 4),
                     hash: 0,
                     syzygy: syz,
                     elo: bot.elo,
                 };
-                let r = engine().search(&fen, &opts, cancel.clone(), |_| {});
+                let r = engine().search(&position, &opts, cancel.clone(), |_| {});
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
@@ -1099,7 +1192,7 @@ impl App {
                         with_app(|a| a.apply_lines(gen, fen, lines));
                     });
                 };
-                let r = engine().search(&fen, &opts, cancel.clone(), |info| {
+                let r = engine().search(&position, &opts, cancel.clone(), |info| {
                     let i = (info.multipv.max(1) - 1) as usize;
                     if lines.len() <= i {
                         lines.resize(i + 1, Info::default());
@@ -1114,7 +1207,7 @@ impl App {
                 // so the evaluation bar and the move grades can use it
                 if let Some(mut ev) = ev_from_infos(&fen, &lines) {
                     if ev.depth >= 8 {
-                        if ev.depth < opts.depth {
+                        if ev.depth < opts.depth && !cancel.load(Ordering::Relaxed) {
                             ev.cap_ms = opts.movetime as i64;
                         }
                         put_ev(&fen, ev);
@@ -1162,7 +1255,7 @@ impl App {
             return;
         }
         self.end_phase = 1;
-        self.fx_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2400), || {
+        self.fx_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(if self.st.mate_fx == "classic" { 2400 } else { 1200 }), || {
             with_app(|a| {
                 a.end_phase = 2;
                 a.refresh();
@@ -1174,20 +1267,13 @@ impl App {
         self.selected = None;
         self.drag_from = None;
         self.lines.clear();
-        let snd = if self.game.end().is_some() {
-            "game-end"
-        } else if rec.check {
-            "check"
-        } else if rec.promo.is_some() {
-            "promote"
-        } else if rec.capture {
-            "capture"
-        } else if rec.castle {
-            "castle"
-        } else {
-            "move"
-        };
-        platform::play(snd);
+        let animate = !self.suppress_anim;
+        self.suppress_anim = false;
+        platform::play(self.move_sound(self.game.moves.len().saturating_sub(1), true));
+        self.clock_after_move();
+        if animate {
+            self.start_move_anim(rec.from, rec.to, rec.castle, true);
+        }
         self.trigger_end_fx();
         self.restart_search();
         self.refresh();
@@ -1278,6 +1364,7 @@ impl App {
         let sq = self.v2sq(v);
         if sq != from {
             if self.targets().contains(&sq) {
+                self.suppress_anim = true;
                 self.try_move(from, sq);
                 return;
             }
@@ -1289,6 +1376,14 @@ impl App {
 
     // --------------------------------------------------- commands
     pub fn new_game_state(&mut self, g: Game) {
+        // a running review belongs to the old game
+        if self.review_busy {
+            self.review_cancel.store(true, Ordering::Relaxed);
+            self.review_busy = false;
+            if let Some(ui) = self.ui() {
+                ui.set_review_busy(false);
+            }
+        }
         self.game = g;
         self.game_id += 1;
         self.selected = None;
@@ -1297,13 +1392,16 @@ impl App {
         self.has_report = false;
         self.grades.clear();
         self.cc_current = None;
-        self.last_bar = (0.5, "0.0".to_string());
+        self.clock = None;
+        self.auto_flip = false;
+        self.anim_active = None;
+        self.anim_timer.stop();
         self.end_phase = 2;
         self.fx_timer.stop();
         self.rep_filter = None;
     }
 
-    pub fn start_game(&mut self, bot: i32, side: i32) {
+    pub fn start_game(&mut self, bot: i32, side: i32, time_idx: i32, autoflip: bool) {
         let human = match side {
             0 => Color::White,
             1 => Color::Black,
@@ -1315,6 +1413,9 @@ impl App {
         self.new_game_state(Game::new());
         self.mode = if bot >= 0 && (bot as usize) < self.bots.len() { Mode::Bot(bot as usize, human) } else { Mode::Free };
         self.flipped = matches!(self.mode, Mode::Bot(_, Color::Black));
+        let tc = crate::clock::TIMES[(time_idx.max(0) as usize).min(crate::clock::TIMES.len() - 1)];
+        self.clock = if tc.1 > 0 { Some(crate::clock::Clock::new(tc.1, tc.2)) } else { None };
+        self.auto_flip = autoflip && matches!(self.mode, Mode::Free);
         self.tab = 0;
         platform::play("game-start");
         self.restart_search();
@@ -1323,7 +1424,7 @@ impl App {
 
     pub fn undo(&mut self) {
         let n = self.game.moves.len();
-        if n == 0 || self.review_busy {
+        if n == 0 || !self.game.at_head() || self.review_busy || self.clock.is_some() {
             return;
         }
         let k = match self.mode {
@@ -1332,9 +1433,16 @@ impl App {
             }
             Mode::Free => 1,
         };
+        let last = self.game.moves.last().cloned();
         self.game.undo(k.min(n));
         self.selected = None;
         self.lines.clear();
+        if let Some(rec) = last {
+            platform::play("move");
+            if k == 1 {
+                self.start_move_anim(rec.from, rec.to, rec.castle, false);
+            }
+        }
         self.restart_search();
         self.refresh();
     }
@@ -1353,9 +1461,20 @@ impl App {
     }
 
     pub fn goto(&mut self, ply: usize) {
+        let old = self.game.view;
         self.game.goto(ply);
+        let new = self.game.view;
         self.selected = None;
         self.lines.clear();
+        self.anim_active = None;
+        self.anim_timer.stop();
+        if let Some(u) = self.ui() {
+            u.set_anim1_on(false);
+            u.set_anim2_on(false);
+        }
+        if new != old {
+            self.nav_feedback(old, new);
+        }
         self.restart_search();
         self.refresh();
     }
@@ -1485,6 +1604,8 @@ impl App {
     }
 }
 
+const TRICKY_ARROW: usize = usize::MAX;
+
 /// An arrow for an engine move, in the board's 800x800 coordinate space.
 fn arrow_path(app: &App, uci: &str, rank_i: usize) -> Option<Arrow> {
     if uci.len() < 4 {
@@ -1522,6 +1643,7 @@ fn arrow_path(app: &App, uci: &str, rank_i: usize) -> Option<Arrow> {
     }
     cmd += " Z";
     let color = match rank_i {
+        TRICKY_ARROW => slint::Color::from_argb_u8(205, 123, 97, 249),
         0 => slint::Color::from_argb_u8(190, 61, 220, 151),
         1 => slint::Color::from_argb_u8(150, 90, 169, 255),
         _ => slint::Color::from_argb_u8(130, 255, 182, 72),
@@ -1550,6 +1672,3 @@ pub fn build_openings() -> HashMap<String, String> {
     best.into_iter().map(|(k, (_, n))| (k, n)).collect()
 }
 
-pub fn engines_dir_files() -> Vec<String> {
-    engine::find_engines()
-}

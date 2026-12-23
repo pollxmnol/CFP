@@ -93,13 +93,6 @@ pub enum EngineError {
 }
 
 impl EngineError {
-    pub fn code(&self) -> &'static str {
-        match self {
-            EngineError::NoEngine => "no_engine",
-            EngineError::BadPosition => "bad_fen",
-            EngineError::Down(_) => "engine_down",
-        }
-    }
     pub fn message(&self) -> String {
         match self {
             EngineError::NoEngine => "no UCI engine found in the engines folder".into(),
@@ -580,6 +573,10 @@ impl Engine {
         if cands.is_empty() {
             return Err(EngineError::NoEngine);
         }
+        // if every engine has failed twice, give them all another chance
+        if cands.iter().all(|p| *self.fails.lock().get(p).unwrap_or(&0) >= 2) {
+            self.fails.lock().clear();
+        }
         let mut last: Option<String> = None;
         for p in &cands {
             let n = *self.fails.lock().get(p).unwrap_or(&0);
@@ -649,14 +646,7 @@ impl Engine {
         })
     }
 
-    pub fn sleep_if_idle(&self, d: Duration) {
-        if let Some(mut st) = self.inner.try_lock() {
-            if st.alive && st.last_use.elapsed() > d {
-                Self::stop_locked(&mut st);
-                st.sleeping = true;
-            }
-        }
-    }
+
 
     pub fn shutdown(&self) {
         if let Some(mut st) = self.inner.try_lock() {
@@ -671,9 +661,9 @@ impl Engine {
         if o.hash > 0 {
             Self::set_opt(st, "Hash", &clamp_hash(o.hash).to_string());
         }
-        if !o.syzygy.is_empty() {
-            Self::set_opt(st, "SyzygyPath", &o.syzygy);
-        }
+        // Always apply this option, including an empty value. Otherwise
+        // clearing the path in settings leaves Stockfish using the old path.
+        Self::set_opt(st, "SyzygyPath", &o.syzygy);
         let mpv = o.multipv.clamp(1, 8);
         Self::set_opt(st, "MultiPV", &mpv.to_string());
         if o.elo > 0 {
