@@ -78,8 +78,13 @@ impl App {
                 hide.push(rshown);
             }
         }
+        let mut def = def;
+        def.duration_ms = def.duration_ms.max(240);
+        if items.len() == 2 {
+            def.duration_ms = (def.duration_ms * 2).clamp(480, 700);
+        }
         self.anim_active = Some(ActiveAnim { start: Instant::now(), def, items, hide });
-        self.anim_timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), || {
+        self.anim_timer.start(slint::TimerMode::Repeated, Duration::from_millis(8), || {
             with_app(|a| a.anim_tick());
         });
         self.anim_tick();
@@ -104,10 +109,19 @@ impl App {
         }
         let a = self.anim_active.as_ref().unwrap();
         let t = a.start.elapsed().as_secs_f32() / (a.def.duration_ms as f32 / 1000.0);
-        let p = anims::ease(&a.def.easing, t);
-        let bump = (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin();
+        let castle = a.items.len() == 2;
         for (i, it) in a.items.iter().enumerate() {
-            let lift = if it.knight { a.def.arc_knights } else { a.def.arc } * bump;
+            // castling: the king glides first, then the rook leaps over it
+            let tt = match (castle, i) {
+                (true, 0) => (t / 0.75).clamp(0.0, 1.0),
+                (true, _) => ((t - 0.25) / 0.75).clamp(0.0, 1.0),
+                _ => t.clamp(0.0, 1.0),
+            };
+            // smootherstep: no jerk at either end
+            let p = if castle { tt * tt * tt * (tt * (tt * 6.0 - 15.0) + 10.0) } else { anims::ease(&a.def.easing, tt) };
+            let bump = (std::f32::consts::PI * tt).sin();
+            let arc = if castle && i == 1 { 0.85 } else if it.knight { a.def.arc_knights } else { a.def.arc };
+            let lift = arc * bump;
             let x = it.from.0 + (it.to.0 - it.from.0) * p;
             let y = it.from.1 + (it.to.1 - it.from.1) * p - lift;
             let sc = 1.0 + (a.def.scale - 1.0) * bump;

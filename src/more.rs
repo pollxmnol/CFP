@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::app::App;
 use crate::{logf, user_dir};
 
-const FILES: [&str; 4] = ["settings.json", "archive.json", "streak.txt", "drills.json"];
+const FILES: [&str; 6] = ["settings.json", "archive.json", "streak.txt", "drills.json", "profile.json", "current.json"];
 
 fn file(name: &str) -> PathBuf {
     PathBuf::from(user_dir()).join(name)

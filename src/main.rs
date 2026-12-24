@@ -9,6 +9,9 @@ mod explain;
 mod extras;
 mod lichess;
 mod strength;
+mod maia;
+mod profile;
+mod play;
 mod more;
 mod archive;
 mod clock;
@@ -127,6 +130,12 @@ pub fn create_app(ui: &MainWindow, root: &str) {
         net: None,
         net_gen: 0,
         net_status: String::new(),
+        endgame: 0,
+        update_tag: String::new(),
+        pgn_games: vec![],
+        pgn_filter: String::new(),
+        coach: Default::default(),
+        progress: Default::default(),
         li_clock: None,
         drill_missed: false,
         li_list: vec![],
@@ -213,6 +222,7 @@ pub fn create_app(ui: &MainWindow, root: &str) {
     });
     cb!(on_dl_engine, |a| a.download_engine());
     with_app(|a| a.show_welcome());
+    play::check_update();
     let ticker = slint::Timer::default();
     ticker.start(slint::TimerMode::Repeated, Duration::from_millis(100), || {
         with_app(|a| a.clock_tick());
@@ -340,6 +350,18 @@ pub fn create_app(ui: &MainWindow, root: &str) {
     cb!(on_restore, |a| a.restore());
     cb!(on_welcome_close, |a| a.welcome_close());
     cb!(on_li_draw, |a| a.net_send("draw"));
+    cb!(on_puzzle_next, |a| a.puzzle_next());
+    cb!(on_endgame_next, |a| a.endgame_next());
+    cb!(on_tour_play, |a| a.tournament_play());
+    cb!(on_pgn_open, |a| a.pgn_open());
+    cb!(on_pgn_search, |a, q| a.pgn_search(q.to_string()));
+    cb!(on_pgn_pick, |a, i| a.pgn_pick(i.max(0) as usize));
+    cb!(on_open_update, |a| a.open_update());
+    cb!(on_resume_saved, |a| a.resume_saved());
+    cb!(on_coord_start, |a| a.coord_start());
+    cb!(on_key_hint, |a| a.ask_hint());
+    cb!(on_toggle_coach, |a| a.toggle_coach());
+    cb!(on_add_engine, |a| a.add_engine());
     cb!(on_export_png, |a| a.export_png());
     cb!(on_export_gif, |a| a.export_gif());
     cb!(on_net_host, |a| a.net_host());

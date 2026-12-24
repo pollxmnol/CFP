@@ -785,6 +785,38 @@ export component MainWindow inherits Window {
     in property <string> explain-text;
     callback toggle-train();
     callback export-png();
+    callback resume-saved();
+    callback puzzle-next();
+    callback endgame-next();
+    callback tour-play();
+    callback pgn-open();
+    callback pgn-search(string);
+    callback pgn-pick(int);
+    callback open-update();
+    in property <string> puzzle-label;
+    in property <string> endgame-label;
+    in property <string> tour-label;
+    in property <string> tour-text;
+    in property <string> pgn-label;
+    in property <[string]> pgn-rows;
+    in property <string> update-text;
+    property <string> pgn-query;
+    callback coord-start();
+    callback key-hint();
+    in property <string> profile-text;
+    in property <int> near-bot;
+    in property <bool> has-saved;
+    in property <string> resume-text;
+    in property <string> suggest-text;
+    in property <string> coord-text;
+    in property <string> coord-label;
+    in property <string> keys-help;
+    property <bool> show-keys;
+    callback toggle-coach();
+    callback add-engine();
+    in property <string> coach-text;
+    in property <string> coach-label;
+    in property <bool> coach-on;
     callback backup();
     callback restore();
     callback welcome-close();
@@ -957,6 +989,9 @@ export component MainWindow inherits Window {
             if (e.text == Key.End) { root.key-nav(3); return accept; }
             if (e.text == "f" || e.text == "F") { root.key-flip(); return accept; }
             if (e.text == "u" || e.text == "U") { root.key-undo(); return accept; }
+            if (e.text == "h" || e.text == "H") { root.key-hint(); return accept; }
+            if (e.text == "c" || e.text == "C") { root.toggle-coach(); return accept; }
+            if (e.text == "?") { root.show-keys = !root.show-keys; return accept; }
             reject
         }
 
@@ -1046,6 +1081,8 @@ export component MainWindow inherits Window {
             height: root.cell;
             background: root.has-board-image ? transparent : (c.light ? root.light-col : root.dark-col);
             if c.last: Rectangle { background: c.tinted ? c.tint : #f6d84a77; }
+            // hint, right-click highlight and premove squares
+            if c.tinted && !c.last: Rectangle { background: c.tint; }
             if c.selected: Rectangle { background: #5aa9ff88; }
             if c.check: Rectangle { background: @radial-gradient(circle, #ff2d2dcc 0%, #ff2d2d00 78%); }
             if c.piece >= 0: Image {
@@ -1268,6 +1305,30 @@ export component MainWindow inherits Window {
                 // ---- 0 PLAY ----
                 if root.tab == 0: VerticalLayout {
                     spacing: 8px;
+                    Text { text: root.profile-text; color: #dbe2ee; font-size: 12px; wrap: word-wrap; }
+                    HorizontalLayout { height: 28px; spacing: 4px;
+                        Btn { text: root.suggest-text; font: 11px; clicked => { root.sel-bot = root.near-bot; root.new-open = true; } }
+                        Btn { text: root.coord-label; font: 11px; clicked => { root.coord-start(); } }
+                        Btn { text: "⌨ ?"; font: 11px; clicked => { root.show-keys = !root.show-keys; } }
+                    }
+                    HorizontalLayout { height: 30px; spacing: 4px;
+                        Btn { text: root.puzzle-label; font: 12px; clicked => { root.puzzle-next(); } }
+                        Btn { text: root.endgame-label; font: 12px; clicked => { root.endgame-next(); } }
+                        Btn { text: root.tour-label; font: 12px; clicked => { root.tour-play(); } }
+                    }
+                    if root.tour-text != "": Text { text: root.tour-text; color: #ffce73; font-size: 11px; wrap: word-wrap; }
+                    if root.update-text != "": Btn { height: 30px; text: root.update-text; primary: true; clicked => { root.open-update(); } }
+                    if root.has-saved: Btn { height: 32px; text: root.resume-text; primary: true; clicked => { root.resume-saved(); } }
+                    if root.coord-text != "": Text { text: root.coord-text; color: #ffce73; font-size: 30px; font-weight: 800; horizontal-alignment: center; }
+                    if root.show-keys: Text { text: root.keys-help; color: #aab5c6; font-size: 12px; wrap: word-wrap; }
+                    Btn { height: 28px; text: root.coach-label; font: 12px; active: root.coach-on; clicked => { root.toggle-coach(); } }
+                    if root.coach-text != "": Rectangle {
+                        height: 120px; border-radius: 10px; background: #2b1a12;
+                        ScrollView {
+                            x: 8px; y: 6px; width: parent.width - 16px; height: parent.height - 12px;
+                            VerticalLayout { alignment: start; Text { text: root.coach-text; color: #f1e6da; font-size: 13px; wrap: word-wrap; } }
+                        }
+                    }
                     HorizontalLayout { height: 32px; spacing: 6px;
                         if !root.net-active: Btn { text: root.host-text; font: 12px; clicked => { root.net-host(); } }
                         if !root.net-active: Field { text <=> root.net-ip; placeholder: "IP"; }
@@ -1478,6 +1539,14 @@ export component MainWindow inherits Window {
                     HorizontalLayout { height: 30px; spacing: 6px;
                         Btn { text: root.backup-text; font: 12px; clicked => { root.backup(); } }
                         Btn { text: root.restore-text; font: 12px; clicked => { root.restore(); } }
+                    }
+                    Btn { height: 30px; text: root.pgn-label; font: 12px; clicked => { root.pgn-open(); } }
+                    Field { text <=> root.pgn-query; placeholder: "PGN…"; accepted(t) => { root.pgn-search(t); } }
+                    if root.pgn-rows.length > 0: ScrollView {
+                        height: 130px;
+                        VerticalLayout { alignment: start; spacing: 2px;
+                            for g[i] in root.pgn-rows: Btn { height: 26px; text: g; font: 11px; clicked => { root.pgn-pick(i); } }
+                        }
                     }
                     if root.stats-text != "": Text { text: root.stats-text; color: #dbe2ee; font-size: 12px; wrap: word-wrap; }
                     RowList {
@@ -1728,6 +1797,7 @@ export component MainWindow inherits Window {
 
                         Label { height: 20px; text: Tr.engine-s; color: #8c97a8; font-size: 12px; }
                         RowList { height: min(110px, max(40px, root.engine-h)); rows: root.engine-rows; total-h: root.engine-h; clicked(i) => { root.engine-pick(i); } }
+                        Btn { height: 28px; text: "+ UCI"; font: 12px; clicked => { root.add-engine(); } }
 
                         Label { height: 20px; text: Tr.syzygy; color: #8c97a8; font-size: 12px; }
                         Field { text <=> root.t-syz; placeholder: "C:\\syzygy"; accepted(t) => { root.syzygy-set(t); } edited(t) => { root.syzygy-set(t); } }

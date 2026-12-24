@@ -24,6 +24,14 @@ fn today() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86400).unwrap_or(0)
 }
 
+/// Wait until a move has taken a human-looking time (shorter when the clock is low).
+fn pause(began: std::time::Instant, elo: i32, clock_ms: Option<u64>) {
+    let base: u64 = if elo < 1000 { 1300 } else if elo < 2000 { 1000 } else { 600 };
+    let jitter = (crate::strength::roll() * 900.0) as u64;
+    let want = (base + jitter).min(clock_ms.map(|m| m / 40).unwrap_or(u64::MAX));
+    std::thread::sleep(std::time::Duration::from_millis(want).saturating_sub(began.elapsed()));
+}
+
 pub struct Trainer {
     line: Vec<String>,
     user: Color,
@@ -99,6 +107,10 @@ pub fn load_bots(root: &str) -> Vec<Bot> {
     }
     // first entry: the engine itself, adjustable up to its maximum
     let icon = PathBuf::from(format!("{}/Icons/engine.svg", root));
+    for elo in crate::maia::available() {
+        let icon = PathBuf::from(format!("{}/Icons/engine.svg", root));
+        v.push(Bot { name: format!("Maia {}", elo), level: 0, style: "maia".into(), elo, path: icon });
+    }
     v.insert(0, Bot { name: "Engine".into(), level: 0, style: "neutral".into(), elo: 1500, path: icon });
     v
 }
@@ -112,6 +124,8 @@ pub struct Settings {
     pub sound: bool,
     pub arrows: bool,
     pub icons: bool,
+    #[serde(default)]
+    pub coach_off: bool,
     pub mode: String,
     pub depth: i32,
     pub multipv: i32,
@@ -135,7 +149,7 @@ impl Default for Settings {
         Settings {
             lang: "ar".into(), analysis: true, sound: true, arrows: true, icons: true, mode: "auto".into(),
             depth: 22, multipv: 3, threads: 0, hash: 128, syzygy: String::new(), tier: String::new(),
-            engine_path: String::new(), piece_pack: "default".into(), sound_pack: "default".into(),
+            engine_path: String::new(), coach_off: false, piece_pack: "default".into(), sound_pack: "default".into(),
             board_pack: "default".into(), cc_user: String::new(), cc_kind: 0,
             anim: "default".into(), mate_fx: "video".into(), volume: 100,
         }
@@ -337,6 +351,12 @@ pub last_bar: (f32, String),
     pub net: Option<crate::extras::Net>,
     pub net_gen: u64,
     pub net_status: String,
+    pub endgame: usize,
+    pub update_tag: String,
+    pub pgn_games: Vec<(String, String)>,
+    pub pgn_filter: String,
+    pub progress: crate::profile::Progress,
+    pub coach: (String, String), // position it belongs to, text
     pub li_clock: Option<(u64, u64, std::time::Instant)>,
     pub drill_missed: bool,
     pub li_list: Vec<(String, String)>,
@@ -730,7 +750,7 @@ impl App {
         self.start_train(user, false);
     }
 
-    fn start_train(&mut self, user: Color, daily: bool) {
+    pub fn start_train(&mut self, user: Color, daily: bool) {
         if self.drill.is_some() || self.review_busy || self.clock.is_some() || !matches!(self.mode, Mode::Free) || self.game.moves.is_empty() {
             return;
         }
@@ -764,6 +784,7 @@ impl App {
             self.trainer = None;
             let msg = if daily { format!("{} {} {}", self.x("train-done"), self.x("streak"), self.bump_streak()) } else { self.x("train-done").to_string() };
             self.toast(&msg);
+            self.puzzle_solved();
             self.restart_search();
         }
     }
@@ -782,7 +803,14 @@ impl App {
                     a.refresh();
                 });
             });
+        } else if matches!(self.game.end(), Some(crate::game::End::Checkmate(_))) {
+            // any mate solves a mating puzzle
+            self.trainer = None;
+            self.puzzle_solved();
         } else {
+            if let Some(p) = self.progress.puzzle.as_mut() {
+                p.1 = true;
+            }
             self.game.undo(1);
             platform::play("illegal");
             let msg = self.x("drill-wrong");
@@ -857,6 +885,10 @@ impl App {
 
     /// First press shows which piece to move, the second shows the move.
     pub fn ask_hint(&mut self) {
+        if let Some(p) = self.progress.puzzle.as_mut() {
+            p.1 = true;
+        }
+        self.progress.assisted = true;
         if crate::lichess::LIVE.load(Ordering::SeqCst) {
             return;
         }
@@ -934,7 +966,7 @@ impl App {
 
     /// The displayed move still needs a grade: describe the work for the engine thread.
     pub fn live_task(&mut self) -> Option<LiveTask> {
-        if !self.st.icons || !self.engine_present || self.engine_failed || self.review_busy {
+        if !(self.st.icons || !self.st.coach_off) || !self.engine_present || self.engine_failed || self.review_busy {
             return None;
         }
         // A move may replace the abandoned continuation after navigating backward.
@@ -1361,6 +1393,29 @@ impl App {
         };
         self.update_bot_labels();
         ui.set_why_text(why.into());
+        ui.set_puzzle_label(self.x("puzzle").into());
+        ui.set_endgame_label(self.x("endgame").into());
+        ui.set_tour_label(self.x("tournament").into());
+        ui.set_tour_text(self.tournament_text().into());
+        ui.set_pgn_label(self.x("pgn-open").into());
+        ui.set_pgn_rows(self.pgn_model());
+        let update = if self.update_tag.is_empty() { String::new() } else { format!("⬇ {} {}", self.x("update"), self.update_tag) };
+        ui.set_update_text(update.into());
+        self.track_progress();
+        let (profile, near) = self.profile_summary();
+        ui.set_profile_text(profile.into());
+        ui.set_near_bot(near as i32);
+        ui.set_has_saved(Self::has_saved_game() && self.game.moves.is_empty());
+        ui.set_resume_text(self.x("resume-game").into());
+        ui.set_suggest_text(self.x("suggest").into());
+        ui.set_coord_text(self.coord_text().into());
+        ui.set_coord_label(self.x("coord").into());
+        ui.set_keys_help(self.x("keys").into());
+        // shown for the latest moves only, never during a network or timed human game
+        let coach_ok = !self.st.coach_off && self.net.is_none() && self.drill.is_none() && self.trainer.is_none() && (self.clock.is_none() || matches!(self.mode, Mode::Bot(..)));
+        ui.set_coach_text(if coach_ok && !self.game.moves.is_empty() { self.coach.1.as_str().into() } else { "".into() });
+        ui.set_coach_on(!self.st.coach_off);
+        ui.set_coach_label(self.x("coach").into());
         ui.set_net_active(self.net.is_some() || !self.net_status.is_empty());
         ui.set_net_status(self.net_status.as_str().into());
         ui.set_host_text(self.x("net-host").into());
@@ -1450,6 +1505,7 @@ impl App {
         match style {
             "agg" => "style-agg",
             "def" => "style-def",
+            "maia" => "style-maia",
             _ => "style-neu",
         }
     }
@@ -1473,6 +1529,30 @@ impl App {
                 item.elo = format!("ELO {} · {}\n{}", b.elo, self.x(crate::strength::title(b.elo)), self.x(Self::style_key(&b.style))).into();
                 model.set_row_data(i, item);
             }
+        }
+    }
+
+    pub fn toggle_coach(&mut self) {
+        self.st.coach_off = !self.st.coach_off;
+        self.coach = Default::default();
+        self.save_settings();
+        self.restart_search();
+        self.refresh();
+    }
+
+    /// Copy another UCI engine chosen by the user into the engines folder.
+    pub fn add_engine(&mut self) {
+        #[cfg(windows)]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("UCI engine", &["exe"]).pick_file() else { return };
+            let dir = PathBuf::from(crate::engine::engines_dir());
+            let ok = path.file_name().is_some_and(|name| {
+                let to = dir.join(name);
+                std::fs::create_dir_all(&dir).is_ok() && (to.exists() || std::fs::copy(&path, &to).is_ok())
+            });
+            let msg = self.x(if ok { "engine-added" } else { "export-fail" });
+            self.toast(msg);
+            self.refresh();
         }
     }
 
@@ -1649,14 +1729,31 @@ impl App {
         };
         let task = self.live_task();
         let syz = self.st.syzygy.clone();
-        let gopts = SearchOpts { depth: 13, movetime: 260, multipv: 2, threads: prof.threads.clamp(1, 4), hash: prof.hash.min(128), syzygy: syz.clone(), elo: 0 };
+        let gopts = SearchOpts { depth: 13, movetime: if self.st.coach_off { 260 } else { 600 }, multipv: 2, threads: prof.threads.clamp(1, 4), hash: prof.hash.min(128), syzygy: syz.clone(), elo: 0 };
         // evaluates the displayed move and sends its grade (icon) to the window
+        let coach_on = !self.st.coach_off;
+        let arabic = self.x("rank-1") == "مبتدئ";
         let grade_and_send = move |task: Option<LiveTask>, gopts: SearchOpts| {
             if let Some(t) = task {
                 if let Some(g) = run_live_grade(&t, &gopts) {
                     let key = t.key.clone();
+                    let text = coach_on.then(|| {
+                        let s = &t.snap;
+                        crate::explain::explain(&s.before_fen, &s.uci, get_ev(&s.before_fen).as_ref(), get_ev(&s.after_fen).as_ref(), arabic)
+                    });
+                    let (after, grade) = (t.snap.after_fen.clone(), g.grade);
+                    let mover = if t.snap.before_fen.split(' ').nth(1) == Some("w") { Color::White } else { Color::Black };
                     let _ = slint::invoke_from_event_loop(move || {
-                        with_app(|a| a.apply_live_grade(key, g));
+                        with_app(|a| {
+                            // against a bot, explain the player's own moves
+                            let mine = !matches!(a.mode, Mode::Bot(_, h) if h != mover);
+                            if let Some(text) = text.filter(|_| mine) {
+                                let head = a.x(&format!("g-{}", grade.key()));
+                                a.coach = (after, format!("★ {} · {}", head, text));
+                            }
+                            a.apply_live_grade(key, g);
+                            a.refresh();
+                        });
                     });
                 }
             }
@@ -1670,6 +1767,24 @@ impl App {
             let bot_ms = self.clock.as_ref().map(|c| c.get(self.game.turn() == Color::White));
             let board_now = self.game.current().clone();
             std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                if bot.style == "maia" {
+                    let best = crate::maia::best_move(bot.elo, &position);
+                    pause(began, bot.elo, bot_ms.map(|m| m as u64));
+                    if !cancel.load(Ordering::Relaxed) {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_app(|a| match best {
+                                Some(b) => a.bot_reply(gen, b),
+                                None if a.gen == gen => {
+                                    a.thinking = false;
+                                    a.refresh();
+                                }
+                                None => {}
+                            });
+                        });
+                    }
+                    return;
+                }
                 let plan = crate::strength::plan(bot.elo, &bot.style);
                 let opts = SearchOpts {
                     depth: plan.depth,
@@ -1689,6 +1804,7 @@ impl App {
                     let own = best.split_whitespace().next().unwrap_or("");
                     crate::strength::choose(bot.elo, &bot.style, &board_now, &lines, own, crate::strength::roll())
                 });
+                pause(began, bot.elo, bot_ms.map(|m| m as u64));
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
@@ -1895,6 +2011,9 @@ impl App {
     }
 
     pub fn board_down(&mut self, v: usize) {
+        if self.coord_click(v) {
+            return;
+        }
         if self.tab == 9 {
             let sq = self.v2sq(v);
             let p = self.ed.grid[sq as usize];
@@ -2066,6 +2185,7 @@ impl App {
         self.fx_timer.stop();
         self.rep_filter = None;
         self.rep_side = 0;
+        self.progress = Default::default();
         self.drill = None;
         self.trainer = None;
         self.net = None;
@@ -2099,6 +2219,7 @@ impl App {
     }
 
     pub fn undo(&mut self) {
+        self.progress.assisted = true;
         let n = self.game.moves.len();
         if n == 0 || !self.game.at_head() || self.review_busy || self.clock.is_some() {
             return;
